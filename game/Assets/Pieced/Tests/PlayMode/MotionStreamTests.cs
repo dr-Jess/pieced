@@ -104,6 +104,52 @@ namespace Pieced.Tests
                 $"{{\"type\":\"pose\",\"seq\":{seq},\"t\":{seq * 0.033},\"model\":\"test\",\"world\":[{joined}],\"vis\":[1,1,1,1,1,1]}}\n");
         }
 
+        /// <summary>A protocol-2 pose frame (arms + nose, ears, hips) with the nose moved in the image by (du, dv).</summary>
+        private static string HeadPose(long seq, float du, float dv)
+        {
+            var world = new float[33];
+            // image: your left shoulder appears on the image's right (the camera faces you); shoulders 256 px apart
+            float[] image = { 0.6f, 0.5f, 0.4f, 0.5f, 0.65f, 0.65f, 0.35f, 0.65f, 0.55f, 0.6f, 0.45f, 0.6f,
+                              0.5f + du, 0.35f + dv, 0.54f, 0.34f, 0.46f, 0.34f, 0.56f, 0.9f, 0.44f, 0.9f };
+            string Join(float[] a) => string.Join(",", System.Array.ConvertAll(a, v => v.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            return System.FormattableString.Invariant(
+                $"{{\"type\":\"pose\",\"seq\":{seq},\"t\":{seq * 0.033},\"model\":\"test\",\"world\":[{Join(world)}],\"image\":[{Join(image)}],\"vis\":[1,1,1,1,1,1,1,1,1,1,1]}}\n");
+        }
+
+        [UnityTest]
+        public IEnumerator PoseWithHeadLandmarks_IsParsed_AndDodgesAreClassified()
+        {
+            var go = new GameObject("Test Stream Server");
+            go.SetActive(false);
+            var server = go.AddComponent<MotionStreamServer>();
+            server.Port = 0;
+            var dodge = go.AddComponent<HeadDodgeTracker>();
+            dodge.Attach(server);
+            go.SetActive(true);
+            var poses = new List<PoseSample>();
+            server.PoseReceived += poses.Add;
+
+            using var client = new TcpClient { NoDelay = true };
+            client.Connect("127.0.0.1", server.BoundPort);
+            Send(client, "{\"type\":\"hello\",\"role\":\"cv\",\"name\":\"test\",\"protocol\":2}\n" + HeadPose(1, 0, 0));
+            yield return WaitUntil(() => poses.Count == 1, "Pose with head landmarks wasn't parsed.");
+            Assert.That(poses[0].HasHead, Is.True);
+            Assert.That(poses[0].image[PoseSample.Nose].x, Is.EqualTo(0.5f).Within(1e-6));
+            Assert.That(dodge.Calibrated && dodge.State == DodgeState.Neutral, "first head pose is neutral");
+
+            Send(client, HeadPose(2, -0.1f, 0f)); // 128 px toward the image's left = your right, half a shoulder width
+            yield return WaitUntil(() => dodge.State == DodgeState.SlipRight, $"Expected SlipRight, got {dodge.State}.");
+            Send(client, HeadPose(3, 0f, 0.15f)); // 108 px down, 0.42 shoulder widths
+            yield return WaitUntil(() => dodge.State == DodgeState.Duck, $"Expected Duck, got {dodge.State}.");
+            Send(client, HeadPose(4, 0f, 0f));
+            yield return WaitUntil(() => dodge.State == DodgeState.Neutral, $"Expected Neutral, got {dodge.State}.");
+
+            Send(client, Pose(5, 0, 0, 0)); // a protocol-1 frame still parses, without a head
+            yield return WaitUntil(() => poses.Count == 5, "Protocol-1 pose wasn't parsed.");
+            Assert.That(poses[4].HasHead, Is.False);
+            Object.Destroy(go);
+        }
+
         [UnityTest]
         public IEnumerator PoseFromCvClient_MovesTrackedHand_AndPausesScriptedPunches()
         {

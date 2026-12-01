@@ -30,11 +30,14 @@ Clients should disable Nagle (`TCP_NODELAY`) so samples aren't batched.
 The CV client (`tools/cv/live_pose.py`, `role: "cv"`) sends one `pose` message per camera frame:
 
 ```json
-{"type":"pose","seq":1,"t":1234.567,"model":"heavy_gpu","world":[18 floats],"image":[12 floats],"vis":[6 floats]}
+{"type":"pose","seq":1,"t":1234.567,"model":"heavy_gpu","world":[33 floats],"image":[22 floats],"vis":[11 floats]}
 ```
 
 The landmark order is left shoulder, right shoulder, left elbow, right elbow, left wrist, right wrist
-(MediaPipe pose 11-16). `world` is MediaPipe's world landmarks in metres (origin between the hips,
+(MediaPipe pose 11-16), then nose, left ear, right ear, left hip, right hip (MediaPipe 0, 7, 8, 23, 24).
+The head and hip landmarks were added in protocol 2 (the game's head dodges use them); protocol-1
+clients (and `live_pose.py --arms-only`) send only the first 6 landmarks (18 / 12 / 6 floats), which
+the game still accepts. Consumers must not assume more than 6 (`PoseSample.HasHead`). `world` is MediaPipe's world landmarks in metres (origin between the hips,
 +x = your left, +y = down, -z = toward the camera). `image` holds normalized image x, y. `vis` is
 MediaPipe's visibility, 0-1. In Unity, subscribe to `MotionStreamServer.PoseReceived`.
 

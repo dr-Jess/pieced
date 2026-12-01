@@ -213,22 +213,28 @@ namespace Pieced.Networking
                         new Vector3(message.grx, message.gry, message.grz)));
                     break;
                 case "pose":
-                    if (message.world == null || message.world.Length < 18) break;
+                {
+                    if (message.world == null || message.world.Length < 3 * PoseSample.ArmLandmarks) break;
                     client.SamplesReceived++;
                     var poseWindow = rateWindows[client.Id];
                     rateWindows[client.Id] = (poseWindow.windowStart, poseWindow.count + 1);
-                    var points = new Vector3[6];
-                    for (int i = 0; i < 6; i++)
+                    // 6 arm landmarks, or 11 with head and hips (protocol 2); extra landmarks are ignored
+                    int n = message.world.Length >= 3 * PoseSample.MaxLandmarks ? PoseSample.MaxLandmarks : PoseSample.ArmLandmarks;
+                    var points = new Vector3[n];
+                    for (int i = 0; i < n; i++)
                         points[i] = new Vector3(message.world[3 * i], message.world[3 * i + 1], message.world[3 * i + 2]);
                     Vector2[] image = null;
-                    if (message.image != null && message.image.Length >= 12)
+                    if (message.image != null && message.image.Length >= 2 * n)
                     {
-                        image = new Vector2[6];
-                        for (int i = 0; i < 6; i++) image[i] = new Vector2(message.image[2 * i], message.image[2 * i + 1]);
+                        image = new Vector2[n];
+                        for (int i = 0; i < n; i++) image[i] = new Vector2(message.image[2 * i], message.image[2 * i + 1]);
                     }
-                    PoseReceived?.Invoke(new PoseSample(client.Id, message.seq, message.t, now, points,
-                        message.vis != null && message.vis.Length >= 6 ? message.vis : new[] { 1f, 1f, 1f, 1f, 1f, 1f }, image));
+                    var visibility = new float[n];
+                    for (int i = 0; i < n; i++)
+                        visibility[i] = message.vis != null && i < message.vis.Length ? message.vis[i] : 1f;
+                    PoseReceived?.Invoke(new PoseSample(client.Id, message.seq, message.t, now, points, visibility, image));
                     break;
+                }
                 default:
                     Debug.LogWarning($"[MotionStream] Client {client.Id} sent unknown message type '{message.type}'");
                     break;

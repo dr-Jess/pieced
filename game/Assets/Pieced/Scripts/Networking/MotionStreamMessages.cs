@@ -26,17 +26,21 @@ namespace Pieced.Networking
         public float grx, gry, grz;  // gravity, g, device frame (optional; zero if the sender omits it)
 
         // pose (CV client): arm landmarks in order left shoulder, right shoulder, left elbow, right elbow,
-        // left wrist, right wrist (MediaPipe pose landmarks 11-16)
+        // left wrist, right wrist (MediaPipe pose landmarks 11-16); protocol 2 appends nose, left ear, right ear,
+        // left hip, right hip (MediaPipe 0, 7, 8, 23, 24). Older clients send only the 6 arm landmarks.
         public string model;
-        public float[] world;  // 18 floats: x, y, z per landmark; MediaPipe world metres (hips origin, x = your left, y down, z toward camera = negative)
-        public float[] image;  // 12 floats: normalized image x, y per landmark
-        public float[] vis;    // 6 floats: MediaPipe visibility 0-1
+        public float[] world;  // 3 floats per landmark (18 or 33): MediaPipe world metres (hips origin, x = your left, y down, z toward camera = negative)
+        public float[] image;  // 2 floats per landmark: normalized image x, y
+        public float[] vis;    // 1 float per landmark: MediaPipe visibility 0-1
     }
 
     /// <summary>Arm landmarks for one camera frame from the CV client (MediaPipe's coordinates, not Unity's).</summary>
     public readonly struct PoseSample
     {
         public const int LeftShoulder = 0, RightShoulder = 1, LeftElbow = 2, RightElbow = 3, LeftWrist = 4, RightWrist = 5;
+        /// <summary>Head and hip landmarks, only present from protocol-2 CV clients (see <see cref="HasHead"/>).</summary>
+        public const int Nose = 6, LeftEar = 7, RightEar = 8, LeftHip = 9, RightHip = 10;
+        public const int ArmLandmarks = 6, MaxLandmarks = 11;
 
         public readonly int clientId;
         public readonly long sequence;
@@ -48,6 +52,10 @@ namespace Pieced.Networking
         public readonly float[] visibility;
         /// <summary>Normalized image position (0-1, x right, y down) per landmark; null if the sender omits it.</summary>
         public readonly Vector2[] image;
+
+        /// <summary>Landmarks in this frame: 6 (arms only, older clients) or 11 (with head and hips).</summary>
+        public int Count => world?.Length ?? 0;
+        public bool HasHead => Count > RightEar;
 
         public PoseSample(int clientId, long sequence, double captureTime, double receivedTime, Vector3[] world, float[] visibility,
             Vector2[] image = null)

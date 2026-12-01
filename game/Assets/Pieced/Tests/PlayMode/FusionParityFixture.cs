@@ -21,7 +21,9 @@ namespace Pieced.Tests
             public double DepthMin = double.PositiveInfinity, DepthMax = double.NegativeInfinity;
         }
 
-        public static Result Run(string path)
+        /// <param name="onSample">Called after each phone sample with the raw row (t, ax, ay, az, gx, gy, gz, ...), the
+        /// device → camera rotation and the runner (live state), e.g. to drive the punch detector.</param>
+        public static Result Run(string path, Action<double[], double[,], FistFusionRunner> onSample = null)
         {
             var prm = new FistFusionParams();
             double sideX = 1, sideY = 0;
@@ -65,6 +67,7 @@ namespace Pieced.Tests
                     var c = camera[order[ci++]];
                     runner.AddCamera(c[0], c[2], c[3]);
                 }
+                onSample?.Invoke(p, M, runner);
                 var x = runner.State;
                 double pos = 0, vel = 0;
                 for (int i = 0; i < 3; i++)

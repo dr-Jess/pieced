@@ -112,13 +112,13 @@ def detrended_std(values: np.ndarray, window: int = 9) -> float:
     return float(np.sqrt(np.mean(np.sum(residual ** 2, axis=1))))
 
 
-def run_model(run: Path, model: str, delegate: str, frames: list):
+def run_model(run: Path, model: str, delegate: str, frames: list, clip: str = "clip.avi", prefix: str = "landmarks"):
     options = vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(HERE / "models" / f"pose_landmarker_{model}.task"),
                                  delegate=getattr(BaseOptions.Delegate, delegate)),
         running_mode=vision.RunningMode.VIDEO, num_poses=1)
     landmarker = vision.PoseLandmarker.create_from_options(options)
-    cap = cv2.VideoCapture(str(run / "clip.avi"))
+    cap = cv2.VideoCapture(str(run / clip))
     t0 = frames[0]["t"]
     rows, infer_ms = [], []
     for i, meta in enumerate(frames):
@@ -144,7 +144,7 @@ def run_model(run: Path, model: str, delegate: str, frames: list):
     cap.release()
     landmarker.close()
 
-    with open(run / f"landmarks_{model}_{delegate.lower()}.csv", "w", newline="") as f:
+    with open(run / f"{prefix}_{model}_{delegate.lower()}.csv", "w", newline="") as f:
         keys = sorted({k for r in rows for k in r}, key=lambda k: (k not in ("frame", "t", "phase", "detected"), k))
         writer = csv.DictWriter(f, fieldnames=keys)
         writer.writeheader()

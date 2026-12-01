@@ -48,6 +48,27 @@ Use `--reprocess recordings/session-<timestamp>` to redo the report and landmark
 tape within reach at different heights, sides and distances, and measure each one from the
 camera lens with a tape measure. The coordinate convention is in the file.
 
+## Depth benchmark (side camera)
+
+A punch's depth is the one direction the main camera can't see, so a second camera off to your side
+measures it: there, depth runs across the image. It's a benchmark only; nothing in the game uses it.
+
+1. Put the side camera on the **same side as the phone hand**, at chest height, 1.5-2 m away,
+   pointing square across your punches (the far hand is hidden behind your body). An iPhone on your Apple ID works as a Continuity Camera (landscape, on a stand).
+   `record_session.py --list-cameras` prints the indices; the preview shows the side view as an inset.
+2. Record: `.venv/bin/python record_session.py --camera 0 --side-camera 1 [--hand left]`
+3. `.venv/bin/python fuse_session.py recordings/session-<ts>` (writes `fused.csv`)
+4. `.venv/bin/python benchmark_depth.py recordings/session-<ts> --forearm 0.26` (your elbow-to-wrist
+   length in metres sets the scale)
+
+`benchmark.txt` scores the filter, camera-only depth (as the game does it today) and "always at
+guard": depth error, reach at each punch peak and its spread, and lag. Any other technique can be
+scored the same way with `--estimate other.csv` (columns `t`, `fwd` in metres, 0 at guard).
+`benchmark.png` plots them against the side camera.
+`render_benchmark.py recordings/session-<ts> --forearm 0.26` renders `benchmark_review.mp4`: the
+side view with the real fist and the original vs current filter's depth drawn on it, which guard rule
+is acting at each moment, and a scrolling depth graph (`--start free --seconds 20` for a clip).
+
 ## Live tracking into the game
 
 ```sh

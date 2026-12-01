@@ -56,7 +56,9 @@ def camera_lag(run: Path, model: str, t_phone, accel):
     detected = np.array([r["detected"] == "True" for r in rows])
     shoulder = np.median([np.hypot(float(r["ls_px"]) - float(r["rs_px"]), float(r["ls_py"]) - float(r["rs_py"]))
                           for r in rows if r["detected"] == "True"])
-    wrist = np.array([[float(r["rw_px"]), float(r["rw_py"])] if r["detected"] == "True" else [np.nan, np.nan]
+    session = run / "session.json"  # the fist holding the phone
+    h = "l" if session.exists() and json.loads(session.read_text()).get("hand") == "left" else "r"
+    wrist = np.array([[float(r[f"{h}w_px"]), float(r[f"{h}w_py"])] if r["detected"] == "True" else [np.nan, np.nan]
                       for r in rows]) / shoulder
     wrist = np.apply_along_axis(lambda c: np.convolve(c, np.ones(3) / 3, "same"), 0, wrist)
     dt = np.gradient(t_cam)

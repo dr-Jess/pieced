@@ -8,6 +8,7 @@ IP shown in the preview window:
     cd tools/cv
     .venv/bin/python record_session.py --camera 0 [--side-camera 1] [--targets targets.json]
     .venv/bin/python record_session.py --list-cameras     # which index is which camera
+    .venv/bin/python record_session.py --camera 0 --protocol punch_types [--punches 8]   # labelled punches
 
 --hand left puts the phone in your LEFT fist (default right). --side-camera adds a second camera on
 the SAME side as the phone hand, looking across your punches. It is a
@@ -29,6 +30,13 @@ hand). The preview walks you through:
     free       punch freely, mixing straights, hooks and uppercuts with both hands
     sync_end   5 sharp right jabs again (measures clock drift over the session)
 
+--protocol punch_types (labelled punches for benchmark_punches.py) keeps sync and calibration but
+replaces side_punch and free with prompts, one at a time in shuffled order, each with a beep and a big
+on-screen cue: punch_straight / punch_hook / punch_uppercut (--punches of each, --punch-gap seconds
+apart, jittered so you can't anticipate the rhythm). Throw ONE punch of that type with the phone fist
+on each cue and return to guard. Each prompt is its own step, so its start time in session.json is
+the cue time.
+
 Output, in recordings/session-<timestamp>/:
     clip.avi      camera video
     frames.json   per-frame laptop timestamp and step
@@ -42,6 +50,7 @@ All timestamps are time.perf_counter() seconds on the laptop, so both streams sh
 """
 import argparse
 import json
+import random
 import socket
 import subprocess
 import threading
@@ -199,9 +208,22 @@ def lan_ip() -> str:
 
 # ---------------------------------------------------------------- session script
 
+PUNCH_CUES = {"straight": "STRAIGHT!", "hook": "HOOK!", "uppercut": "UPPERCUT!"}
+
+
+def punch_prompts(args):
+    """Labelled punch prompts, shuffled (seeded), each its own step so its start time is the cue time."""
+    rng = random.Random(args.seed)
+    kinds = [k for k in PUNCH_CUES for _ in range(args.punches)]
+    rng.shuffle(kinds)
+    H = args.hand.upper()
+    return [(f"punch_{k}", args.punch_gap + rng.uniform(-0.3, 0.3), f"{H} {PUNCH_CUES[k]}") for k in kinds]
+
+
 def build_steps(args, targets):
     H = args.hand.upper()
     other = "LEFT" if H == "RIGHT" else "RIGHT"
+    labelled = args.protocol == "punch_types"
     steps = [("ready", args.ready, "Get in position, guard up"),
              ("sync_start", 8, f"SYNC: 5 sharp {H} jabs, ~1 s apart"),
              ("guard", 5, "Hold your guard STILL")]
@@ -210,7 +232,7 @@ def build_steps(args, targets):
                   ("guard", 2.5, "Back to guard"),
                   ("calib_push", 8, f"Push {H} fist straight AT THE LENS and back, ~1/s"),
                   ("guard", 2.5, "Back to guard")]
-    if not args.no_side:
+    if not args.no_side and not labelled:
         steps += [("turn", 3, f"Turn to YOUR {other} 90 deg: {H.lower()} shoulder toward the camera"),
                   ("side_punch", 10, f"Side-on: throw {H} straights across the camera's view"),
                   ("turn", 3, "Turn back to face the camera, guard up"),
@@ -218,10 +240,22 @@ def build_steps(args, targets):
     for target in targets:
         steps.append((f"touch_{target['name']}", 4, f"Touch target {target['name']} with {H} fist and HOLD"))
         steps.append(("guard", 2.5, "Back to guard"))
-    steps += [("free", args.free, "Punch freely: straights, hooks, uppercuts, both hands"),
-              ("guard", 3, "Guard, catch your breath"),
+    if labelled:
+        steps += [("guard", 3, f"Get ready: throw ONE {H} punch of each type called, then back to guard")]
+        steps += punch_prompts(args)
+    else:
+        steps += [("free", args.free, "Punch freely: straights, hooks, uppercuts, both hands")]
+    steps += [("guard", 3, "Guard, catch your breath"),
               ("sync_end", 8, f"SYNC: 5 sharp {H} jabs, ~1 s apart")]
     return steps
+
+
+def beep():
+    """Audible punch cue (macOS), without blocking the camera loop."""
+    try:
+        subprocess.Popen(["afplay", "/System/Library/Sounds/Tink.aiff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        print("\a", end="", flush=True)
 
 
 def overlay(frame, lines, accel, phone_ok, side=None):
@@ -307,6 +341,8 @@ def record(args) -> Path:
         timeline.append({"step": name, "start": start, "end": end, "prompt": prompt})
         if side is not None:
             side.phase = name
+        if name.startswith("punch_"):
+            beep()
         while (now := time.perf_counter()) < end:
             ok, frame = cap.read()
             if not ok:
@@ -323,7 +359,19 @@ def record(args) -> Path:
                      (f"{end - now:4.1f} s   step {len(timeline)}/{len(steps)}   phone "
                       f"{'%.0f Hz' % phone.rate if phone.connected else 'DISCONNECTED'}",
                       (255, 255, 255) if phone_ok else (0, 0, 255), 0.8)]
-            cv2.imshow(window, overlay(frame, lines, phone.latest_accel, phone_ok, side and side.latest))
+            view = overlay(frame, lines, phone.latest_accel, phone_ok, side and side.latest)
+            if name.startswith("punch_"):
+                # big cue for the first 0.6 s (then "back to guard"), with a flashing border at the cue
+                fresh = now - start < 0.6
+                text = prompt.split(" ", 1)[1] if fresh else "back to guard"
+                scale, thick = (3.0, 6) if fresh else (1.5, 3)
+                size = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, scale, thick)[0]
+                org = ((view.shape[1] - size[0]) // 2, view.shape[0] // 2 + size[1] // 2)
+                cv2.putText(view, text, org, cv2.FONT_HERSHEY_DUPLEX, scale,
+                            (0, 255, 255) if fresh else (160, 160, 160), thick, cv2.LINE_AA)
+                if now - start < 0.25:
+                    cv2.rectangle(view, (0, 0), (view.shape[1] - 1, view.shape[0] - 1), (0, 255, 255), 24)
+            cv2.imshow(window, view)
             if cv2.waitKey(1) & 0xFF == 27:
                 print("Stopped early; keeping what was recorded.")
                 break
@@ -354,7 +402,7 @@ def record(args) -> Path:
                      "frame_interval_ms_max": float(side_gaps.max())}
         (run / "side_frames.json").write_text(json.dumps({"camera": side_meta, "frames": side.frames}, indent=1))
     (run / "session.json").write_text(json.dumps({
-        "hand": args.hand, "camera_index": args.camera, "side_camera_index": args.side_camera, "timeline": timeline, "targets": targets,
+        "hand": args.hand, "protocol": args.protocol, "camera_index": args.camera, "side_camera_index": args.side_camera, "timeline": timeline, "targets": targets,
         "targets_file": args.targets, "phone_hello": phone.hello, "clock": "time.perf_counter() seconds",
         "awdl_active_at_start": awdl_at_start, "awdl_active_at_end": awdl_active()}, indent=1))
     print(f"Saved {len(frames)} frames{f' (+{len(side.frames)} side)' if side else ''} and "
@@ -438,6 +486,11 @@ def main() -> None:
     p.add_argument("--free", type=float, default=15, help="seconds of free punching")
     p.add_argument("--no-calibration", action="store_true", help="skip the slide/push calibration moves")
     p.add_argument("--no-side", action="store_true", help="skip the side-on punching step")
+    p.add_argument("--protocol", choices=["standard", "punch_types"], default="standard",
+                   help="punch_types: prompted, labelled straights/hooks/uppercuts instead of side_punch and free")
+    p.add_argument("--punches", type=int, default=8, help="punch_types: prompts per punch type")
+    p.add_argument("--punch-gap", type=float, default=2.2, help="punch_types: seconds per prompt (+-0.3 jitter)")
+    p.add_argument("--seed", type=int, default=None, help="punch_types: shuffle seed (default random)")
     p.add_argument("--models", nargs="+", default=["heavy:GPU", "full:CPU"])
     p.add_argument("--skip-landmarks", action="store_true")
     p.add_argument("--reprocess", type=Path, help="redo the report and landmarks for an existing session folder")

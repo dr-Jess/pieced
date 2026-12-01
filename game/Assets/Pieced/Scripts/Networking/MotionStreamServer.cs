@@ -220,8 +220,14 @@ namespace Pieced.Networking
                     var points = new Vector3[6];
                     for (int i = 0; i < 6; i++)
                         points[i] = new Vector3(message.world[3 * i], message.world[3 * i + 1], message.world[3 * i + 2]);
+                    Vector2[] image = null;
+                    if (message.image != null && message.image.Length >= 12)
+                    {
+                        image = new Vector2[6];
+                        for (int i = 0; i < 6; i++) image[i] = new Vector2(message.image[2 * i], message.image[2 * i + 1]);
+                    }
                     PoseReceived?.Invoke(new PoseSample(client.Id, message.seq, message.t, now, points,
-                        message.vis != null && message.vis.Length >= 6 ? message.vis : new[] { 1f, 1f, 1f, 1f, 1f, 1f }));
+                        message.vis != null && message.vis.Length >= 6 ? message.vis : new[] { 1f, 1f, 1f, 1f, 1f, 1f }, image));
                     break;
                 default:
                     Debug.LogWarning($"[MotionStream] Client {client.Id} sent unknown message type '{message.type}'");

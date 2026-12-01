@@ -46,11 +46,14 @@ namespace Pieced.Networking
         /// <summary>MediaPipe world landmarks, metres: hips origin, +x = your left, +y = down, -z = toward the camera.</summary>
         public readonly Vector3[] world;
         public readonly float[] visibility;
+        /// <summary>Normalized image position (0-1, x right, y down) per landmark; null if the sender omits it.</summary>
+        public readonly Vector2[] image;
 
-        public PoseSample(int clientId, long sequence, double captureTime, double receivedTime, Vector3[] world, float[] visibility)
+        public PoseSample(int clientId, long sequence, double captureTime, double receivedTime, Vector3[] world, float[] visibility,
+            Vector2[] image = null)
         {
             this.clientId = clientId; this.sequence = sequence; this.captureTime = captureTime;
-            this.receivedTime = receivedTime; this.world = world; this.visibility = visibility;
+            this.receivedTime = receivedTime; this.world = world; this.visibility = visibility; this.image = image;
         }
     }
 

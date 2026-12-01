@@ -90,6 +90,9 @@ namespace Pieced.Editor
             Set(poseDriver, "leftTarget", leftTarget); Set(poseDriver, "rightTarget", rightTarget);
             Set(poseDriver, "leftGuard", leftGuard); Set(poseDriver, "rightGuard", rightGuard);
             Set(poseDriver, "leftController", leftController); Set(poseDriver, "rightController", rightController);
+            var phoneFusion = systems.AddComponent<PhoneFistFusion>();  // phone + camera tracking for the phone fist
+            Set(phoneFusion, "server", stream);
+            Set(poseDriver, "phoneFusion", phoneFusion);
 
             var manager = systems.AddComponent<PrototypeGameManager>();
             Set(manager, "resetEventSource", input); Set(manager, "bag", bag);

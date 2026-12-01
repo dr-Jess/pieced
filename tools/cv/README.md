@@ -80,6 +80,16 @@ Start the game's Play mode first; the script keeps retrying until it can connect
 when tracking starts. A preview window shows the tracked arms, the frame rate and the inference
 time (`--no-preview` hides it).
 
+**Phone fist (phone + camera fusion).** With the phone app streaming too, the fist holding the phone
+can use the fusion filter (real depth) instead of camera-only depth:
+1. In Play mode, press **H** if the phone is in your left hand (the status line says which hand).
+2. Stand in guard, press **C** and hold still for 1 s.
+3. When the status says *SLIDE*, slide that fist side to side for 4 s (straight across, as in the
+   recordings' `calib_slide` step). This tells the game which way the camera faces.
+
+The status line then shows the live depth. Press C again to recalibrate if you move or turn. The
+other hand stays camera-only.
+
 ## Fusion filter (phone + camera)
 
 - `fusion.py`: the filter, written the way it has to run live. The phone predicts at 100 Hz.
@@ -91,3 +101,7 @@ time (`--no-preview` hides it).
   (results barely change across realistic values).
 - `render_fusion.py recordings/session-<ts>`: `fusion_review.mp4` shows the camera view with the
   fused fist, an overhead view with the camera ray, and graphs.
+- The game runs a C# port: `game/Assets/Pieced/Scripts/Tracking/FistFusion.cs` (the filter) and
+  `PhoneFistFusion.cs` (live clocks and calibration). After changing `fusion.py`, port the change and
+  run `export_fusion_fixture.py recordings/session-<ts>`; the Unity test `FistFusionParityTests`
+  checks that the C# filter matches Python on that recording.

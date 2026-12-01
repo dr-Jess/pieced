@@ -6,6 +6,22 @@ using UnityEngine;
 
 namespace Pieced.Tracking
 {
+    /// <summary>One phone sample in the fusion filter's camera frame (x = your right, y = up, z = toward the camera).</summary>
+    public readonly struct FusedPhoneSample
+    {
+        /// <summary>Phone sample time on the local clock, s.</summary>
+        public readonly double time;
+        /// <summary>Live filter state: position relative to guard (m), then velocity (m/s).</summary>
+        public readonly double[] state;
+        /// <summary>The phone's true acceleration (m/s²) and rotation rate (rad/s), rotated into the camera frame.</summary>
+        public readonly double[] acceleration, rotationRate;
+
+        public FusedPhoneSample(double time, double[] state, double[] acceleration, double[] rotationRate)
+        {
+            this.time = time; this.state = state; this.acceleration = acceleration; this.rotationRate = rotationRate;
+        }
+    }
+
     /// <summary>
     /// Tracks the fist holding the phone by fusing the phone's motion (100 Hz) with the camera's wrist pixel (30 Hz):
     /// the live version of tools/cv/fusion.py (see <see cref="FistFusionRunner"/>). Unlike camera-only tracking it
@@ -71,6 +87,8 @@ namespace Pieced.Tracking
         public Vector3 Offset => runner == null ? Vector3.zero : new Vector3((float)runner.State[0], (float)runner.State[1], (float)runner.State[2]);
         public bool AtGuard => runner != null && runner.NearGuard;
         public FistFusionRunner Runner => runner;
+        /// <summary>Every phone sample once calibrated, after the filter has taken it (feeds <see cref="PunchDetector"/>).</summary>
+        public event Action<FusedPhoneSample> Fused;
 
         public string Status
         {
@@ -165,7 +183,10 @@ namespace Pieced.Tracking
                 if (Time.realtimeSinceStartupAsDouble - phaseStart >= slideTime) FinishSlide();
             }
 
-            runner?.AddPhone(t, a, PhoneInputs.ToCamera(R, sideX, sideY), isStill);
+            if (runner == null) return;
+            var M = PhoneInputs.ToCamera(R, sideX, sideY);
+            runner.AddPhone(t, a, M, isStill);
+            Fused?.Invoke(new FusedPhoneSample(t, (double[])runner.State.Clone(), Mat.Mul(M, a), Mat.Mul(M, new double[] { w.x, w.y, w.z })));
         }
 
         private void OnPose(PoseSample pose)

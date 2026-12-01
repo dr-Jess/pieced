@@ -1,6 +1,7 @@
 #if UNITY_EDITOR
 using System.IO;
 using Pieced.Environment;
+using Pieced.Gameplay;
 using Pieced.Input;
 using Pieced.Networking;
 using Pieced.Tracking;
@@ -90,6 +91,23 @@ namespace Pieced.Editor
             Set(poseDriver, "leftTarget", leftTarget); Set(poseDriver, "rightTarget", rightTarget);
             Set(poseDriver, "leftGuard", leftGuard); Set(poseDriver, "rightGuard", rightGuard);
             Set(poseDriver, "leftController", leftController); Set(poseDriver, "rightController", rightController);
+            var phoneFusion = systems.AddComponent<PhoneFistFusion>();  // phone + camera tracking for the phone fist
+            Set(phoneFusion, "server", stream);
+            Set(poseDriver, "phoneFusion", phoneFusion);
+            // gameplay on top of tracking (PoseHandDriver also adds these at runtime to scenes built before them)
+            var fusedPunches = systems.AddComponent<PhonePunchEventSource>();
+            Set(fusedPunches, "fusion", phoneFusion);
+            var hybrid = systems.AddComponent<HybridPunchDriver>();
+            SetArray(hybrid, "punchEventSources", input, demo, fusedPunches);
+            Set(hybrid, "space", cameraGo.transform); Set(hybrid, "bag", bag);
+            var head = systems.AddComponent<HeadDodgeTracker>();
+            Set(head, "server", stream); Set(head, "swayTarget", cameraGo.transform);
+            var opponent = systems.AddComponent<TelegraphedOpponent>();
+            Set(opponent, "head", head);
+            Set(opponent, "leftTarget", leftTarget); Set(opponent, "rightTarget", rightTarget);
+            Set(opponent, "leftGuard", leftGuard); Set(opponent, "rightGuard", rightGuard);
+            Set(poseDriver, "phonePunches", fusedPunches); Set(poseDriver, "hybrid", hybrid);
+            Set(poseDriver, "head", head); Set(poseDriver, "opponent", opponent);
 
             var manager = systems.AddComponent<PrototypeGameManager>();
             Set(manager, "resetEventSource", input); Set(manager, "bag", bag);

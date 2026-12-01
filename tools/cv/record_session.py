@@ -6,9 +6,17 @@ Play mode stopped (this script takes over port 7777), then connect the phone app
 IP shown in the preview window:
 
     cd tools/cv
-    .venv/bin/python record_session.py --camera 0 [--targets targets.json]
+    .venv/bin/python record_session.py --camera 0 [--side-camera 1] [--targets targets.json]
+    .venv/bin/python record_session.py --list-cameras     # which index is which camera
+    .venv/bin/python record_session.py --camera 0 --protocol punch_types [--punches 8]   # labelled punches
 
-Hold the phone gripped in your RIGHT fist. The preview walks you through:
+--hand left puts the phone in your LEFT fist (default right). --side-camera adds a second camera on
+the SAME side as the phone hand, looking across your punches. It is a
+benchmark only (the game never sees it): a punch's depth runs across its image, so
+benchmark_depth.py can score any depth estimate against it.
+
+Hold the phone gripped in your RIGHT fist (or LEFT with --hand left; "right" below means the phone
+hand). The preview walks you through:
     ready      get in position, guard up
     sync_start 5 sharp right jabs, about 1 s apart (aligns the phone and camera clocks)
     guard      hold your guard still
@@ -22,6 +30,13 @@ Hold the phone gripped in your RIGHT fist. The preview walks you through:
     free       punch freely, mixing straights, hooks and uppercuts with both hands
     sync_end   5 sharp right jabs again (measures clock drift over the session)
 
+--protocol punch_types (labelled punches for benchmark_punches.py) keeps sync and calibration but
+replaces side_punch and free with prompts, one at a time in shuffled order, each with a beep and a big
+on-screen cue: punch_straight / punch_hook / punch_uppercut (--punches of each, --punch-gap seconds
+apart, jittered so you can't anticipate the rhythm). Throw ONE punch of that type with the phone fist
+on each cue and return to guard. Each prompt is its own step, so its start time in session.json is
+the cue time.
+
 Output, in recordings/session-<timestamp>/:
     clip.avi      camera video
     frames.json   per-frame laptop timestamp and step
@@ -29,11 +44,13 @@ Output, in recordings/session-<timestamp>/:
     session.json  step timeline, targets, phone hello, settings
     report.txt    camera rate, phone rate and drops, network jitter
     landmarks_<model>_<device>.csv   MediaPipe results (heavy GPU + full CPU by default)
+    side.avi, side_frames.json, side_landmarks_heavy_gpu.csv   the side camera (with --side-camera)
 
 All timestamps are time.perf_counter() seconds on the laptop, so both streams share one clock.
 """
 import argparse
 import json
+import random
 import socket
 import subprocess
 import threading
@@ -126,6 +143,51 @@ class PhoneServer(threading.Thread):
         self.server.close()
 
 
+class SideCamera(threading.Thread):
+    """Second camera, read on its own thread so the main camera keeps its frame rate. Frames are
+    timestamped on the same laptop clock and only written while recording."""
+
+    def __init__(self, index: int):
+        super().__init__(daemon=True)
+        self.cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+        if not self.cap.isOpened():
+            raise SystemExit(f"Can't open side camera {index}. Try --list-cameras.")
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        self.cap.set(cv2.CAP_PROP_FPS, 30)
+        self.running = True
+        self.latest = None
+        self.phase = None
+        self.path = None           # set by start_recording
+        self.writer = None
+        self.frames = []
+        self.size = None
+
+    def run(self):
+        while self.running:
+            ok, frame = self.cap.read()
+            if not ok:
+                continue
+            t = time.perf_counter()
+            self.latest = frame
+            if self.path is not None:
+                if self.writer is None:
+                    self.size = (frame.shape[1], frame.shape[0])
+                    self.writer = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*"MJPG"), 30, self.size)
+                self.writer.write(frame)
+                self.frames.append({"t": t, "phase": self.phase})
+
+    def start_recording(self, path: Path):
+        self.path = path
+
+    def stop(self):
+        self.running = False
+        self.join(timeout=2)
+        if self.writer:
+            self.writer.release()
+        self.cap.release()
+
+
 def awdl_active() -> bool:
     """AWDL (AirDrop/Continuity radio) causes ~100 ms Wi-Fi stalls twice a second."""
     try:
@@ -146,31 +208,64 @@ def lan_ip() -> str:
 
 # ---------------------------------------------------------------- session script
 
+PUNCH_CUES = {"straight": "STRAIGHT!", "hook": "HOOK!", "uppercut": "UPPERCUT!"}
+
+
+def punch_prompts(args):
+    """Labelled punch prompts, shuffled (seeded), each its own step so its start time is the cue time."""
+    rng = random.Random(args.seed)
+    kinds = [k for k in PUNCH_CUES for _ in range(args.punches)]
+    rng.shuffle(kinds)
+    H = args.hand.upper()
+    return [(f"punch_{k}", args.punch_gap + rng.uniform(-0.3, 0.3), f"{H} {PUNCH_CUES[k]}") for k in kinds]
+
+
 def build_steps(args, targets):
+    H = args.hand.upper()
+    other = "LEFT" if H == "RIGHT" else "RIGHT"
+    labelled = args.protocol == "punch_types"
     steps = [("ready", args.ready, "Get in position, guard up"),
-             ("sync_start", 8, "SYNC: 5 sharp RIGHT jabs, ~1 s apart"),
+             ("sync_start", 8, f"SYNC: 5 sharp {H} jabs, ~1 s apart"),
              ("guard", 5, "Hold your guard STILL")]
     if not args.no_calibration:
-        steps += [("calib_slide", 8, "Slide RIGHT fist left-right PARALLEL to camera, ~1 sweep/s"),
+        steps += [("calib_slide", 8, f"Slide {H} fist left-right PARALLEL to camera, ~1 sweep/s"),
                   ("guard", 2.5, "Back to guard"),
-                  ("calib_push", 8, "Push RIGHT fist straight AT THE LENS and back, ~1/s"),
+                  ("calib_push", 8, f"Push {H} fist straight AT THE LENS and back, ~1/s"),
                   ("guard", 2.5, "Back to guard")]
-    if not args.no_side:
-        steps += [("turn", 3, "Turn to YOUR LEFT 90 deg: right shoulder toward the camera"),
-                  ("side_punch", 10, "Side-on: throw RIGHT straights across the camera's view"),
+    if not args.no_side and not labelled:
+        steps += [("turn", 3, f"Turn to YOUR {other} 90 deg: {H.lower()} shoulder toward the camera"),
+                  ("side_punch", 10, f"Side-on: throw {H} straights across the camera's view"),
                   ("turn", 3, "Turn back to face the camera, guard up"),
                   ("guard", 2.5, "Hold guard")]
     for target in targets:
-        steps.append((f"touch_{target['name']}", 4, f"Touch target {target['name']} with RIGHT fist and HOLD"))
+        steps.append((f"touch_{target['name']}", 4, f"Touch target {target['name']} with {H} fist and HOLD"))
         steps.append(("guard", 2.5, "Back to guard"))
-    steps += [("free", args.free, "Punch freely: straights, hooks, uppercuts, both hands"),
-              ("guard", 3, "Guard, catch your breath"),
-              ("sync_end", 8, "SYNC: 5 sharp RIGHT jabs, ~1 s apart")]
+    if labelled:
+        steps += [("guard", 3, f"Get ready: throw ONE {H} punch of each type called, then back to guard")]
+        steps += punch_prompts(args)
+    else:
+        steps += [("free", args.free, "Punch freely: straights, hooks, uppercuts, both hands")]
+    steps += [("guard", 3, "Guard, catch your breath"),
+              ("sync_end", 8, f"SYNC: 5 sharp {H} jabs, ~1 s apart")]
     return steps
 
 
-def overlay(frame, lines, accel, phone_ok):
+def beep():
+    """Audible punch cue (macOS), without blocking the camera loop."""
+    try:
+        subprocess.Popen(["afplay", "/System/Library/Sounds/Tink.aiff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        print("\a", end="", flush=True)
+
+
+def overlay(frame, lines, accel, phone_ok, side=None):
     view = cv2.flip(frame, 1)  # mirror, so it behaves like a mirror
+    if side is not None:  # side camera inset, bottom right (not mirrored)
+        w = view.shape[1] // 3
+        inset = cv2.resize(side, (w, int(side.shape[0] * w / side.shape[1])))
+        view[-inset.shape[0]:, -w:] = inset
+        cv2.putText(view, "side camera", (view.shape[1] - w + 10, view.shape[0] - inset.shape[0] + 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 220, 255), 2, cv2.LINE_AA)
     cv2.rectangle(view, (0, 0), (view.shape[1], 40 + 38 * len(lines)), (0, 0, 0), -1)
     for i, (text, color, scale) in enumerate(lines):
         cv2.putText(view, text, (20, 40 + 38 * i), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
@@ -192,6 +287,10 @@ def record(args) -> Path:
     except OSError as e:
         raise SystemExit(f"Can't listen on port {args.port} ({e}). Stop Unity's Play mode (it uses the same port).")
     phone.start()
+    side = None
+    if args.side_camera is not None:
+        side = SideCamera(args.side_camera)
+        side.start()
 
     cap = cv2.VideoCapture(args.camera, cv2.CAP_AVFOUNDATION)
     if not cap.isOpened():
@@ -215,10 +314,12 @@ def record(args) -> Path:
         lines = [(f"Connect the phone app to {ip} : {args.port}", (0, 220, 255), 1.0),
                  (f"phone: {'streaming %.0f Hz' % phone.rate if phone.connected else 'not connected'}",
                   (0, 220, 0) if phone_ok else (0, 0, 255), 0.9),
-                 ("Phone in RIGHT fist. SPACE = start, S = start without phone, ESC = quit", (255, 255, 255), 0.8)]
+                 (f"Phone in {args.hand.upper()} fist. SPACE = start, S = start without phone, ESC = quit", (255, 255, 255), 0.8)]
         if awdl_at_start:
             lines.append(("AWDL is ON: Wi-Fi will stall. Run: sudo ifconfig awdl0 down", (0, 0, 255), 0.8))
-        cv2.imshow(window, overlay(frame, lines, phone.latest_accel, phone_ok))
+        if side is not None:
+            lines.append((f"Side camera: on your {args.hand.upper()}, chest height, square to your punches", (0, 220, 255), 0.8))
+        cv2.imshow(window, overlay(frame, lines, phone.latest_accel, phone_ok, side and side.latest))
         key = cv2.waitKey(1) & 0xFF
         if key == 27:
             raise SystemExit("Cancelled.")
@@ -230,12 +331,18 @@ def record(args) -> Path:
     writer = None
     frames, timeline = [], []
     phone.start_logging(run / "phone.jsonl")
+    if side is not None:
+        side.start_recording(run / "side.avi")
     steps = build_steps(args, targets)
 
     for name, duration, prompt in steps:
         start = time.perf_counter()
         end = start + duration
         timeline.append({"step": name, "start": start, "end": end, "prompt": prompt})
+        if side is not None:
+            side.phase = name
+        if name.startswith("punch_"):
+            beep()
         while (now := time.perf_counter()) < end:
             ok, frame = cap.read()
             if not ok:
@@ -252,7 +359,19 @@ def record(args) -> Path:
                      (f"{end - now:4.1f} s   step {len(timeline)}/{len(steps)}   phone "
                       f"{'%.0f Hz' % phone.rate if phone.connected else 'DISCONNECTED'}",
                       (255, 255, 255) if phone_ok else (0, 0, 255), 0.8)]
-            cv2.imshow(window, overlay(frame, lines, phone.latest_accel, phone_ok))
+            view = overlay(frame, lines, phone.latest_accel, phone_ok, side and side.latest)
+            if name.startswith("punch_"):
+                # big cue for the first 0.6 s (then "back to guard"), with a flashing border at the cue
+                fresh = now - start < 0.6
+                text = prompt.split(" ", 1)[1] if fresh else "back to guard"
+                scale, thick = (3.0, 6) if fresh else (1.5, 3)
+                size = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, scale, thick)[0]
+                org = ((view.shape[1] - size[0]) // 2, view.shape[0] // 2 + size[1] // 2)
+                cv2.putText(view, text, org, cv2.FONT_HERSHEY_DUPLEX, scale,
+                            (0, 255, 255) if fresh else (160, 160, 160), thick, cv2.LINE_AA)
+                if now - start < 0.25:
+                    cv2.rectangle(view, (0, 0), (view.shape[1] - 1, view.shape[0] - 1), (0, 255, 255), 24)
+            cv2.imshow(window, view)
             if cv2.waitKey(1) & 0xFF == 27:
                 print("Stopped early; keeping what was recorded.")
                 break
@@ -261,6 +380,8 @@ def record(args) -> Path:
         break
 
     phone.stop()
+    if side is not None:
+        side.stop()
     if writer:
         writer.release()
     cap.release()
@@ -272,11 +393,20 @@ def record(args) -> Path:
               "frame_interval_ms_p50": float(np.median(gaps)), "frame_interval_ms_p95": float(np.percentile(gaps, 95)),
               "frame_interval_ms_max": float(gaps.max())}
     (run / "frames.json").write_text(json.dumps({"camera": camera, "frames": frames}, indent=1))
+    if side is not None and len(side.frames) > 1:
+        side_gaps = np.diff([f["t"] for f in side.frames]) * 1000
+        side_meta = {"index": args.side_camera, "width": side.size[0], "height": side.size[1],
+                     "measured_fps": float(1000 / np.mean(side_gaps)),
+                     "frame_interval_ms_p50": float(np.median(side_gaps)),
+                     "frame_interval_ms_p95": float(np.percentile(side_gaps, 95)),
+                     "frame_interval_ms_max": float(side_gaps.max())}
+        (run / "side_frames.json").write_text(json.dumps({"camera": side_meta, "frames": side.frames}, indent=1))
     (run / "session.json").write_text(json.dumps({
-        "hand": "right", "camera_index": args.camera, "timeline": timeline, "targets": targets,
+        "hand": args.hand, "protocol": args.protocol, "camera_index": args.camera, "side_camera_index": args.side_camera, "timeline": timeline, "targets": targets,
         "targets_file": args.targets, "phone_hello": phone.hello, "clock": "time.perf_counter() seconds",
         "awdl_active_at_start": awdl_at_start, "awdl_active_at_end": awdl_active()}, indent=1))
-    print(f"Saved {len(frames)} frames and {phone.samples} phone samples to {run}")
+    print(f"Saved {len(frames)} frames{f' (+{len(side.frames)} side)' if side else ''} and "
+          f"{phone.samples} phone samples to {run}")
     return run
 
 
@@ -287,6 +417,11 @@ def report(run: Path) -> str:
     cam = meta["camera"]
     lines = [f"Camera: {cam['measured_fps']:.1f} fps, frame interval p50 {cam['frame_interval_ms_p50']:.1f} ms, "
              f"p95 {cam['frame_interval_ms_p95']:.1f} ms, max {cam['frame_interval_ms_max']:.1f} ms"]
+    if (run / "side_frames.json").exists():
+        sc = json.loads((run / "side_frames.json").read_text())["camera"]
+        lines.append(f"Side camera: {sc['measured_fps']:.1f} fps at {sc['width']}x{sc['height']}, frame interval "
+                     f"p50 {sc['frame_interval_ms_p50']:.1f} ms, p95 {sc['frame_interval_ms_p95']:.1f} ms, "
+                     f"max {sc['frame_interval_ms_max']:.1f} ms")
     recv, dev, seq = [], [], []
     for line in open(run / "phone.jsonl"):
         t, payload = line.split("\t", 1)
@@ -330,21 +465,42 @@ def run_landmarks(run: Path, specs: list) -> None:
             run_model(run, model, delegate.upper(), frames)
         except Exception as e:
             print(f"    failed: {e}")
+    if (run / "side.avi").exists():
+        print("  MediaPipe heavy on GPU, side camera...", flush=True)
+        side_frames = json.loads((run / "side_frames.json").read_text())["frames"]
+        try:
+            run_model(run, "heavy", "GPU", side_frames, clip="side.avi", prefix="side_landmarks")
+        except Exception as e:
+            print(f"    failed: {e}")
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--camera", type=int, default=0)
+    p.add_argument("--side-camera", type=int, help="second camera on the phone hand's side, for benchmark_depth.py")
+    p.add_argument("--list-cameras", action="store_true", help="print the available camera indices and exit")
+    p.add_argument("--hand", choices=["right", "left"], default="right", help="which fist holds the phone")
     p.add_argument("--port", type=int, default=7777)
     p.add_argument("--targets", help="JSON file of tape targets (see targets.example.json)")
     p.add_argument("--ready", type=float, default=4)
     p.add_argument("--free", type=float, default=15, help="seconds of free punching")
     p.add_argument("--no-calibration", action="store_true", help="skip the slide/push calibration moves")
     p.add_argument("--no-side", action="store_true", help="skip the side-on punching step")
+    p.add_argument("--protocol", choices=["standard", "punch_types"], default="standard",
+                   help="punch_types: prompted, labelled straights/hooks/uppercuts instead of side_punch and free")
+    p.add_argument("--punches", type=int, default=8, help="punch_types: prompts per punch type")
+    p.add_argument("--punch-gap", type=float, default=2.2, help="punch_types: seconds per prompt (+-0.3 jitter)")
+    p.add_argument("--seed", type=int, default=None, help="punch_types: shuffle seed (default random)")
     p.add_argument("--models", nargs="+", default=["heavy:GPU", "full:CPU"])
     p.add_argument("--skip-landmarks", action="store_true")
     p.add_argument("--reprocess", type=Path, help="redo the report and landmarks for an existing session folder")
     args = p.parse_args()
+    if args.list_cameras:
+        import sys
+        sys.path.insert(0, str(HERE))
+        from benchmark_pose import list_cameras
+        list_cameras()
+        return
 
     run = args.reprocess or record(args)
     print(report(run))

@@ -68,7 +68,9 @@ def load(run_dir: Path, lag: float, prm: Params, hfov_deg=70.4, shoulder_m=0.39)
     still = run_len >= prm.still_samples
 
     t_frame = cam["t"]
-    px = np.array([[float(r["rw_px"]), float(r["rw_py"])] if r["detected"] == "True" else [np.nan] * 2 for r in cam["rows"]])
+    h = cam["hand"]  # the fist holding the phone
+    px = np.array([[float(r[f"{h}w_px"]), float(r[f"{h}w_py"])] if r["detected"] == "True" else [np.nan] * 2
+                   for r in cam["rows"]])
     guard = np.any([(t_frame >= s["start"]) & (t_frame < s["end"]) for s in steps if s["step"] == "guard"], axis=0)
     origin = np.nanmedian(px[guard], axis=0)
     width, height = 1280, 720
@@ -158,7 +160,7 @@ def score(D, prm, label, out):
                    f"freezing {np.median(eh[:, 0]):.1f} / {np.median(eh[:, 1]):.1f} cm")
 
     still, t = D["still"], D["phone_t"]
-    onsets = [k for k in range(1, len(still)) if still[k] and not still[k - 1] and np.hypot(*live[k - 1, :2]) < prm.guard_radius]
+    onsets = [k for k in range(1, len(still)) if still[k] and not still[k - 1] and diag["near_guard"][k - 1]]
     drift = np.array([abs(live[k - 1, 2]) for k in onsets]) * 100
     if len(drift):
         out.append(f"  return to guard ({len(drift)} rests): depth off by {np.median(drift):.1f} cm median, "

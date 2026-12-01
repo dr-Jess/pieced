@@ -81,7 +81,15 @@ def load_phone(run: Path, lag: float):
             "q": q, "v": v, "speed": np.linalg.norm(v, axis=1), "delay": delay - delay.min(), "arrival": recv}
 
 
+def phone_hand(run: Path) -> str:
+    """Landmark prefix of the fist holding the phone: "r" or "l" (session.json "hand", default right)."""
+    path = run / "session.json"
+    hand = json.loads(path.read_text()).get("hand", "right") if path.exists() else "right"
+    return "l" if hand == "left" else "r"
+
+
 def load_camera(run: Path, model: str):
+    h = phone_hand(run)
     frames = json.loads((run / "frames.json").read_text())["frames"]
     rows = list(csv.DictReader(open(run / f"landmarks_{model}.csv")))
     t = np.array([f["t"] for f in frames])[:len(rows)]
@@ -91,12 +99,12 @@ def load_camera(run: Path, model: str):
 
     mid_x, mid_y = (col("ls_px") + col("rs_px")) / 2, (col("ls_py") + col("rs_py")) / 2
     shoulder = np.nanmedian(np.hypot(col("ls_px") - col("rs_px"), col("ls_py") - col("rs_py")))
-    side = -(col("rw_px") - mid_x) / shoulder   # + = your right (the image's left)
-    up = -(col("rw_py") - mid_y) / shoulder
-    px = np.stack([col("rw_px"), col("rw_py")], 1)
+    side = -(col(f"{h}w_px") - mid_x) / shoulder   # + = your right (the image's left)
+    up = -(col(f"{h}w_py") - mid_y) / shoulder
+    px = np.stack([col(f"{h}w_px"), col(f"{h}w_py")], 1)
     smooth = np.apply_along_axis(lambda c: np.convolve(c, np.ones(3) / 3, "same"), 0, px)
     vel_px = np.gradient(smooth, axis=0) / np.gradient(t)[:, None]  # image px/s
-    return {"t": t, "rows": rows, "side": side, "up": up, "depth": -col("rw_wz"),
+    return {"t": t, "rows": rows, "hand": h, "side": side, "up": up, "depth": -col(f"{h}w_wz"),
             "speed": np.linalg.norm(vel_px, axis=1) / shoulder * SHOULDER_M,
             "side_vel": -vel_px[:, 0] / shoulder * SHOULDER_M, "shoulder_px": shoulder}, frames
 
@@ -218,7 +226,8 @@ def main():
                 pts = [(int(float(row[f"{side}{j}_px"])), int(float(row[f"{side}{j}_py"]))) for j in "sew"]
                 cv2.polylines(frame, [np.array(pts).reshape(-1, 1, 2)], False, color, 4, cv2.LINE_AA)
                 cv2.circle(frame, pts[2], 9, color, -1, cv2.LINE_AA)
-            wrist = (int(float(row["rw_px"])), int(float(row["rw_py"])))
+            h = cam["hand"]
+            wrist = (int(float(row[f"{h}w_px"])), int(float(row[f"{h}w_py"])))
             # phone outline, rotated by attitude, orthographic in the camera frame, true size
             c = to_camera(rotate(np.repeat(q_at[i:i + 1], 4, 0), corners), side_axis, fwd_axis)
             poly = np.array([[wrist[0] - x * px_per_m, wrist[1] - y * px_per_m] for x, y, _ in c], np.int32)
@@ -234,7 +243,8 @@ def main():
             if i > 0 and i < len(tc) - 1 and cam["rows"][i - 1]["detected"] == "True" and cam["rows"][i + 1]["detected"] == "True":
                 prev, nxt = cam["rows"][i - 1], cam["rows"][i + 1]
                 dt = tc[i + 1] - tc[i - 1]
-                cv_px = ((float(nxt["rw_px"]) - float(prev["rw_px"])) / dt, (float(nxt["rw_py"]) - float(prev["rw_py"])) / dt)
+                cv_px = ((float(nxt[f"{h}w_px"]) - float(prev[f"{h}w_px"])) / dt,
+                         (float(nxt[f"{h}w_py"]) - float(prev[f"{h}w_py"])) / dt)
                 draw_arrow(frame, wrist, (cv_px[0] * ARROW_S, cv_px[1] * ARROW_S), (255, 100, 255))
         img[:VIDEO_H, :VIDEO_W] = cv2.resize(frame, (VIDEO_W, VIDEO_H))
         step = next((s["step"] for s in steps if s["start"] <= now < s["end"]), "")

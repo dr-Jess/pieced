@@ -27,11 +27,21 @@ Unity.exe -batchmode -projectPath <path>/game -executeMethod Pieced.Editor.Proto
 - `F1`: toggle the physics debug overlay
 - `F2`: toggle the motion stream status (laptop IP and connected phones)
 
+While camera tracking drives the hands (`tools/cv/live_pose.py`):
+
+- `C`: recalibrate guard (and the phone fist, and your neutral head position)
+- `H`: switch which hand holds the phone; `[` / `]`: camera-only depth gain
+- `M`: hybrid punches (punch events play authored paths from the tracked hand; default) vs pure
+  physics tracked hands
+- `V`: toggle the first-person camera sway from head slips/ducks
+- `O`: start/stop the DRAFT telegraphed opponent (slip/duck/block its calls)
+
 ## Phone motion stream
 
 `MotionStreamServer` listens on TCP port 7777 for the iOS app (and later the
-CV pipeline). For now `PhoneMotionPunchDetector` turns a sharp phone
-acceleration into a right straight. See `tools/stream/README.md` for the
+CV pipeline). Without camera tracking, `PhoneMotionPunchDetector` (a placeholder)
+turns a sharp phone acceleration into a right straight; with tracking and a calibrated
+phone fist, `PhonePunchEventSource` classifies the phone fist's punches instead. See `tools/stream/README.md` for the
 protocol and `tools/stream/fake_phone.py` to test without a phone.
 
 ### Camera-tracked hands
@@ -44,6 +54,24 @@ component. Depth defaults to 2.5x, because MediaPipe under-reads motion toward t
 `[` and `]` to adjust it live in steps of 0.25. While
 poses arrive, the scripted punch controllers pause. The physics gloves chase the targets as usual.
 Press `F1` to see the tracked bare fists next to the gloves.
+
+### Punch events, hybrid gloves, head dodges (draft)
+
+Raw tracking alone makes punches feel mushy (the fused depth is ~5-7 cm off at the median), so the
+tracked mode works like Wii Sports Boxing: detect intent discretely, show motion continuously.
+`PoseHandDriver` adds these at runtime if the scene predates them:
+
+- `PhonePunchEventSource` runs `PunchDetector` (port of `tools/cv/punch_detect.py`) on the fused
+  phone fist and emits ordinary `PunchEvent`s (Straight/Hook/Uppercut + intensity), ~50 ms into a jab.
+- `HybridPunchDriver`: between punches the hand follows tracking; a punch event blends the target into
+  the `PunchPaths` path from the hand's current position, shifted to follow the bag's movement (aim
+  assist), holds at impact, and blends back to the live tracked hand. Score/damage/combo come from the
+  event; physics still swings the bag. `M` switches back to the pure-physics tracked mode to compare.
+- `HeadDodgeTracker`: nose position in the image vs your neutral (set with `C`), in shoulder widths:
+  Neutral / SlipLeft / SlipRight / Duck with generous thresholds and hysteresis, plus a continuous
+  offset that sways the camera (`V`).
+- `TelegraphedOpponent` (DRAFT, `O`): calls a jab or hook every few seconds with a 300-600 ms
+  telegraph; slip/duck or raise both hands to block.
 
 ### Phone drift scene
 

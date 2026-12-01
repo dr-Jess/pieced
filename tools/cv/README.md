@@ -44,6 +44,12 @@ Afterwards it writes a report (camera rate, phone rate, dropped samples, network
 MediaPipe heavy (GPU) and full (CPU) on the clip. Everything is timestamped with one laptop clock.
 Use `--reprocess recordings/session-<timestamp>` to redo the report and landmarks.
 
+**Labelled punches:** `--protocol punch_types` replaces the side-on and free punching with prompts:
+a beep and a big cue (STRAIGHT! / HOOK! / UPPERCUT!) one at a time in shuffled order, `--punches 8`
+of each, `--punch-gap 2.2` s apart (jittered). Throw one punch of the called type with the phone fist
+each time, then return to guard. Each prompt is its own step (`punch_straight` etc.) in
+`session.json`, so its start is the cue time. Score it with `benchmark_punches.py` (below).
+
 **Touch targets (ground truth):** copy `targets.example.json` to `targets.json`. Put 4-6 pieces of
 tape within reach at different heights, sides and distances, and measure each one from the
 camera lens with a tape measure. The coordinate convention is in the file.
@@ -90,6 +96,18 @@ can use the fusion filter (real depth) instead of camera-only depth:
 The status line then shows the live depth. Press C again to recalibrate if you move or turn. The
 other hand stays camera-only.
 
+**Gameplay on top of tracking (draft).** "Detect intent discretely, show motion continuously":
+- Once the phone fist is calibrated, its punches become punch events (`PunchDetector.cs`, the rules
+  in `punch_detect.py`); the status line shows the last one.
+- **M** toggles hybrid punches (default) vs pure physics. Hybrid: between punches the gloves follow
+  tracking; a punch event (phone, or the keyboard keys) plays the authored punch path from where the
+  hand is, aimed at the bag, then blends back to tracking. Score and damage come from the event.
+- Head dodges: `live_pose.py` now also sends the nose, ears and hips (protocol 2; `--arms-only` sends
+  the old 6 landmarks). C also sets your neutral head position. Slip left/right and duck show in the
+  status line; the camera sways with your head (**V** toggles the sway).
+- **O** starts/stops a DRAFT telegraphed opponent: it calls JAB (slip or duck) or HOOK (duck) with a
+  300-600 ms warning; both hands raised above guard blocks either.
+
 ## Fusion filter (phone + camera)
 
 - `fusion.py`: the filter, written the way it has to run live. The phone predicts at 100 Hz.
@@ -105,3 +123,20 @@ other hand stays camera-only.
   `PhoneFistFusion.cs` (live clocks and calibration). After changing `fusion.py`, port the change and
   run `export_fusion_fixture.py recordings/session-<ts>`; the Unity test `FistFusionParityTests`
   checks that the C# filter matches Python on that recording.
+
+## Punch detection (phone fist)
+
+- `punch_detect.py`: the rules, on the fused fist velocity plus the phone's acceleration and
+  rotation rate in the camera frame. Only "attack" velocity counts (forward, up, across the body);
+  a punch fires when it passes 0.3 m/s while accelerating along it at 10 m/s^2 or more (or passes
+  1 m/s), never while pulling back/down/outward faster. Type from the attack direction at onset:
+  mostly up = uppercut, mostly across (or across with a fast yaw) = hook, else straight. Intensity
+  from the acceleration at onset. Re-arms when the attack speed drops below 0.3 m/s, 0.3 s on.
+- `benchmark_punches.py recordings/session-<ts> [--set onset_speed=0.4 ...] [--list]`: runs the
+  fusion filter and the detector over a recording, as the game would live. On `--protocol
+  punch_types` sessions: detection rate, confusion matrix, extra events, latency from the cue and
+  from motion start. On any session: events per step (sync steps should have 5 straights each,
+  guard none). Writes `punches.txt` and `punches.csv` into the session folder.
+- The game runs a C# port, `game/Assets/Pieced/Scripts/Tracking/PunchDetector.cs`. After changing
+  `punch_detect.py`, port the change and run `export_punch_fixture.py` (it reuses the fusion parity
+  fixture); the Unity test `PunchDetectorParityTests` checks C# fires the same punches.

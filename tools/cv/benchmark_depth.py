@@ -42,6 +42,8 @@ from pathlib import Path
 
 import numpy as np
 
+from compat import landmarks_file  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from fuse_session import in_steps, load  # noqa: E402
@@ -81,7 +83,7 @@ def smooth3(x):
 
 
 def side_reference(run: Path, steps, forearm_m: float, h: str):
-    t, col = landmarks(run / "side_landmarks_heavy_gpu.csv", run / "side_frames.json")
+    t, col = landmarks(landmarks_file(run, "heavy_gpu", "side_landmarks"), run / "side_frames.json")
     wrist, elbow, shoulder = (np.stack([col(f"{h}{j}_px"), col(f"{h}{j}_py")], 1) for j in "wes")
     cam = json.loads((run / "side_frames.json").read_text())["camera"]
     width, height = cam.get("width", 1280), cam.get("height", 720)
@@ -212,10 +214,11 @@ def main():
     ap.add_argument("--lag", type=float, default=80, help="main camera lag, ms (as in fuse_session.py)")
     args = ap.parse_args()
     run = args.run
-    for needed in ("side_landmarks_heavy_gpu.csv", "landmarks_heavy_gpu.csv", args.estimate):
-        if not (run / needed).exists():
-            hint = "run fuse_session.py first" if needed == args.estimate else "record with --side-camera"
-            raise SystemExit(f"{run / needed} is missing ({hint}).")
+    for needed, hint in ((landmarks_file(run, "heavy_gpu", "side_landmarks"), "record with --side-camera"),
+                         (landmarks_file(run), "record_session.py writes it"),
+                         (run / args.estimate, "run fuse_session.py first")):
+        if not needed.exists():
+            raise SystemExit(f"{needed} is missing ({hint}).")
 
     steps = json.loads((run / "session.json").read_text())["timeline"]
     h = phone_hand(run)
@@ -249,7 +252,7 @@ def main():
     est_fwd = np.array([float(r["fwd"]) for r in rows])
     series = {f"fusion filter ({args.estimate})": score(f"fusion filter: {args.estimate}", est_t, est_fwd, ref, tc, masks, out)}
 
-    t_main, col = landmarks(run / "landmarks_heavy_gpu.csv", run / "frames.json")
+    t_main, col = landmarks(landmarks_file(run), run / "frames.json")
     depth = -(col(f"{h}w_wz") - col(f"{h}s_wz"))   # MediaPipe: -z = toward the camera
     guard = in_steps(t_main, steps, ("guard",)) & np.isfinite(depth)
     cam_only = (depth - np.median(depth[guard])) * CAMERA_ONLY_GAIN

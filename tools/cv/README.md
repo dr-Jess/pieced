@@ -6,6 +6,20 @@ MediaPipe pose tracking from the laptop webcam. Setup (creates `.venv/`, downloa
 tools/cv/setup.sh
 ```
 
+**On Windows** (PowerShell): `powershell -ExecutionPolicy Bypass -File tools\cv\setup.ps1`, then
+use `.venv\Scripts\python.exe` wherever this README says `.venv/bin/python`. Differences
+(`compat.py` handles them):
+- Cameras open through DirectShow in MJPG mode (a C920 only reaches 30 fps at 720p that way).
+  Camera indices can differ from macOS: `benchmark_pose.py --list-cameras`.
+- MediaPipe has no GPU delegate on Windows, so everything runs on the CPU and `live_pose.py`
+  defaults to the **full** model (heavy is ~60 ms/frame on a CPU, too slow to run live;
+  `--model lite` is cheaper and was as steady as heavy on the GPU in `cv_latency.py`).
+- Recordings get `landmarks_heavy_cpu.csv` instead of `_heavy_gpu`; the analysis scripts fall back
+  to it. Recordings made on the Mac work on Windows and vice versa.
+- No AirDrop (AWDL) check; Wi-Fi power saving can cause similar stalls.
+- Allow Unity (and Python) through Windows Firewall on **private** networks when asked, or the
+  phone can't reach port 7777. The phone and the PC must be on the same Wi-Fi.
+
 ## Pose benchmark
 
 ```sh

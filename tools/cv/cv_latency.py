@@ -32,6 +32,8 @@ import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
 
+from compat import DEFAULT_DELEGATE  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 ACTIVE = ("sync_start", "sync_end", "free", "calib_slide", "side_punch")  # plus every punch_* prompt
 WRIST = {"left": 15, "right": 16}
@@ -131,7 +133,7 @@ def main():
            f"{'jitter px':>9s} {'seen':>5s}"]
     print("\n".join(out))
     for model in args.models:
-        for delegate in (["GPU", "CPU"] if args.cpu else ["GPU"]):
+        for delegate in ([DEFAULT_DELEGATE] + (["CPU"] if args.cpu and DEFAULT_DELEGATE != "CPU" else [])):
             for mode in ("video", "image"):
                 wrist, shoulder, infer = run_model(args.run, frames, model, delegate, mode, hand)
                 lag, corr = lag_ms(t_cam, wrist, shoulder, active, t_phone, accel)

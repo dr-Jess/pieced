@@ -64,6 +64,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "stream"))
 from pieced_stream import StreamReceiver  # noqa: E402
 
+from compat import DEFAULT_DELEGATE, IS_MAC, beep, open_camera  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -143,7 +145,7 @@ class SideCamera(threading.Thread):
 
     def __init__(self, index: int):
         super().__init__(daemon=True)
-        self.cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+        self.cap = open_camera(index)
         if not self.cap.isOpened():
             raise SystemExit(f"Can't open side camera {index}. Try --list-cameras.")
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -183,7 +185,9 @@ class SideCamera(threading.Thread):
 
 
 def awdl_active() -> bool:
-    """AWDL (AirDrop/Continuity radio) causes ~100 ms Wi-Fi stalls twice a second."""
+    """AWDL (AirDrop/Continuity radio) causes ~100 ms Wi-Fi stalls twice a second. macOS only."""
+    if not IS_MAC:
+        return False
     try:
         out = subprocess.run(["ifconfig", "awdl0"], capture_output=True, text=True, timeout=2).stdout
         return "status: active" in out or ("<UP" in out and "RUNNING" in out)
@@ -244,12 +248,6 @@ def build_steps(args, targets):
     return steps
 
 
-def beep():
-    """Audible punch cue (macOS), without blocking the camera loop."""
-    try:
-        subprocess.Popen(["afplay", "/System/Library/Sounds/Tink.aiff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        print("\a", end="", flush=True)
 
 
 def overlay(frame, lines, accel, phone_ok, side=None):
@@ -285,7 +283,7 @@ def record(args) -> Path:
         side = SideCamera(args.side_camera)
         side.start()
 
-    cap = cv2.VideoCapture(args.camera, cv2.CAP_AVFOUNDATION)
+    cap = open_camera(args.camera)
     if not cap.isOpened():
         raise SystemExit("Can't open the camera. Run this from your own Terminal window, with camera access granted.")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -463,10 +461,10 @@ def run_landmarks(run: Path, specs: list) -> None:
         except Exception as e:
             print(f"    failed: {e}")
     if (run / "side.avi").exists():
-        print("  MediaPipe heavy on GPU, side camera...", flush=True)
+        print(f"  MediaPipe heavy on {DEFAULT_DELEGATE}, side camera...", flush=True)
         side_frames = json.loads((run / "side_frames.json").read_text())["frames"]
         try:
-            run_model(run, "heavy", "GPU", side_frames, clip="side.avi", prefix="side_landmarks")
+            run_model(run, "heavy", DEFAULT_DELEGATE, side_frames, clip="side.avi", prefix="side_landmarks")
         except Exception as e:
             print(f"    failed: {e}")
 
@@ -488,7 +486,7 @@ def main() -> None:
     p.add_argument("--punches", type=int, default=8, help="punch_types: prompts per punch type")
     p.add_argument("--punch-gap", type=float, default=2.2, help="punch_types: seconds per prompt (+-0.3 jitter)")
     p.add_argument("--seed", type=int, default=None, help="punch_types: shuffle seed (default random)")
-    p.add_argument("--models", nargs="+", default=["heavy:GPU", "full:CPU"])
+    p.add_argument("--models", nargs="+", default=[f"heavy:{DEFAULT_DELEGATE}", "full:CPU"])
     p.add_argument("--skip-landmarks", action="store_true")
     p.add_argument("--reprocess", type=Path, help="redo the report and landmarks for an existing session folder")
     args = p.parse_args()

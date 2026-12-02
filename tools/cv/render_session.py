@@ -43,6 +43,8 @@ PHONE_HALF = np.array([0.0715, 0.1467, 0.00765]) / 2  # iPhone 13, device axes x
 COLORS = {"total": (255, 255, 255), "x": (90, 90, 255), "y": (90, 230, 90), "z": (255, 170, 60),
           "phone": (0, 200, 255), "camera": (255, 120, 255), "delay": (0, 160, 255)}
 RIGHT, LEFT = (255, 220, 0), (0, 150, 255)
+from compat import landmarks_file  # noqa: E402
+
 
 
 def rotate(q, v):
@@ -91,7 +93,7 @@ def phone_hand(run: Path) -> str:
 def load_camera(run: Path, model: str):
     h = phone_hand(run)
     frames = json.loads((run / "frames.json").read_text())["frames"]
-    rows = list(csv.DictReader(open(run / f"landmarks_{model}.csv")))
+    rows = list(csv.DictReader(open(landmarks_file(run, model))))
     t = np.array([f["t"] for f in frames])[:len(rows)]
 
     def col(key):

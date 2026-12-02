@@ -28,6 +28,8 @@ import numpy as np
 import mediapipe as mp
 from mediapipe.tasks.python import BaseOptions, vision
 
+from compat import DEFAULT_DELEGATE, open_camera  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 MODELS = ["lite", "full", "heavy"]
 DELEGATES = ["CPU", "GPU"]
@@ -39,7 +41,7 @@ VISIBLE = 0.5
 
 def list_cameras() -> None:
     for index in range(5):
-        cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+        cap = open_camera(index)
         if cap.isOpened():
             ok, frame = cap.read()
             shape = f"{frame.shape[1]}x{frame.shape[0]}" if ok else "no frame"
@@ -48,7 +50,7 @@ def list_cameras() -> None:
 
 
 def record(args) -> Path:
-    cap = cv2.VideoCapture(args.camera, cv2.CAP_AVFOUNDATION)
+    cap = open_camera(args.camera)
     if not cap.isOpened():
         raise SystemExit(f"Can't open camera {args.camera}. Grant camera access to your terminal in "
                          "System Settings > Privacy & Security > Camera, then try again.")

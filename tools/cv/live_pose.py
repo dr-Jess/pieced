@@ -28,6 +28,8 @@ import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
 from pathlib import Path
 
+from compat import DEFAULT_DELEGATE, DEFAULT_LIVE_MODEL, open_camera  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 ARM = [11, 12, 13, 14, 15, 16]
 
@@ -41,8 +43,10 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=7777)
     p.add_argument("--transport", default="udp", choices=["udp", "tcp"])
-    p.add_argument("--model", default="heavy", choices=["lite", "full", "heavy"])
-    p.add_argument("--delegate", default="GPU", choices=["CPU", "GPU"])
+    p.add_argument("--model", default=DEFAULT_LIVE_MODEL, choices=["lite", "full", "heavy"],
+                   help=f"default {DEFAULT_LIVE_MODEL} on this computer (heavy is too slow on a CPU)")
+    p.add_argument("--delegate", default=DEFAULT_DELEGATE, choices=["CPU", "GPU"],
+                   help=f"default {DEFAULT_DELEGATE} here (MediaPipe has no GPU delegate on Windows)")
     p.add_argument("--no-preview", action="store_true")
     p.add_argument("--profile", action="store_true",
                    help="print per-stage timings every 3 s (camera wait, convert, inference, send, preview)")
@@ -52,7 +56,7 @@ def main():
         base_options=BaseOptions(model_asset_path=str(HERE / "models" / f"pose_landmarker_{args.model}.task"),
                                  delegate=getattr(BaseOptions.Delegate, args.delegate)),
         running_mode=vision.RunningMode.VIDEO, num_poses=1))
-    cap = cv2.VideoCapture(args.camera, cv2.CAP_AVFOUNDATION)
+    cap = open_camera(args.camera)
     if not cap.isOpened():
         raise SystemExit("Can't open the camera. Run this from your own Terminal window, with camera access granted.")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)

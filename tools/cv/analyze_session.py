@@ -20,6 +20,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from compat import landmarks_file  # noqa: E402
+
 
 
 def load_phone(run: Path):
@@ -48,7 +50,7 @@ def network(recv, dev):
 
 
 def camera_lag(run: Path, model: str, t_phone, accel):
-    path = run / f"landmarks_{model}.csv"
+    path = landmarks_file(run, model)
     if not path.exists():
         return
     rows = list(csv.DictReader(open(path)))

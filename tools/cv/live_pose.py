@@ -4,10 +4,10 @@
 Run from your own Terminal window (camera permission), with the game in Play mode:
 
     cd tools/cv
-    .venv/bin/python live_pose.py --camera 0 [--host 127.0.0.1] [--model heavy --delegate GPU] [--no-preview]
+    .venv/bin/python live_pose.py --camera 0 [--host 127.0.0.1] [--transport udp|tcp] [--model heavy --delegate GPU] [--no-preview]
 
-Each frame sends one line:
-    {"type":"pose","seq":n,"t":<capture time, s>,"model":"heavy_gpu",
+Each frame sends one pose message (protocol v2, tools/stream/README.md):
+    {"type":"pose","v":2,"sid":<session>,"seq":n,"t":<capture time, s>,"model":"heavy_gpu",
      "world":[18 floats],"image":[12 floats],"vis":[6 floats]}
 Landmark order: left shoulder, right shoulder, left elbow, right elbow, left wrist, right wrist
 (MediaPipe pose 11-16). "world" is MediaPipe's world landmarks in metres (hips origin, +x = your
@@ -15,9 +15,8 @@ left, +y = down, -z = toward the camera); "image" is normalized x, y. Frames wit
 nothing. Stand in guard when it starts: the game takes the first pose as your guard (C recalibrates).
 """
 import argparse
-import json
 import os
-import socket
+import sys
 import time
 
 os.environ.setdefault("GLOG_minloglevel", "2")
@@ -32,18 +31,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ARM = [11, 12, 13, 14, 15, 16]
 
-
-def connect(host, port):
-    while True:
-        try:
-            sock = socket.create_connection((host, port), timeout=2)
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            sock.sendall((json.dumps({"type": "hello", "role": "cv", "name": "live_pose.py", "protocol": 1}) + "\n").encode())
-            print(f"connected to the game at {host}:{port}")
-            return sock
-        except OSError:
-            print(f"waiting for the game at {host}:{port} (is it in Play mode?)...")
-            time.sleep(1)
+sys.path.insert(0, str(HERE.parent / "stream"))
+from pieced_stream import StreamSender  # noqa: E402
 
 
 def main():
@@ -51,6 +40,7 @@ def main():
     p.add_argument("--camera", type=int, default=0)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=7777)
+    p.add_argument("--transport", default="udp", choices=["udp", "tcp"])
     p.add_argument("--model", default="heavy", choices=["lite", "full", "heavy"])
     p.add_argument("--delegate", default="GPU", choices=["CPU", "GPU"])
     p.add_argument("--no-preview", action="store_true")
@@ -67,7 +57,9 @@ def main():
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     cap.set(cv2.CAP_PROP_FPS, 30)
 
-    sock = connect(args.host, args.port)
+    sender = StreamSender(args.host, args.port, role="cv", name="live_pose.py", transport=args.transport)
+    print(f"streaming poses to {args.host}:{args.port} over {args.transport}; waiting for the game (is it in Play mode?)")
+    was_responding = False
     model_name = f"{args.model}_{args.delegate.lower()}"
     seq, start = 0, time.perf_counter()
     fps, infer_ms, last_report = 0.0, 0.0, time.perf_counter()
@@ -87,16 +79,14 @@ def main():
         if result.pose_landmarks:
             lm, world = result.pose_landmarks[0], result.pose_world_landmarks[0]
             seq += 1
-            msg = {"type": "pose", "seq": seq, "t": round(t, 4), "model": model_name,
-                   "world": [round(v, 4) for i in ARM for v in (world[i].x, world[i].y, world[i].z)],
-                   "image": [round(v, 4) for i in ARM for v in (lm[i].x, lm[i].y)],
-                   "vis": [round(lm[i].visibility, 3) for i in ARM]}
-            try:
-                sock.sendall((json.dumps(msg, separators=(",", ":")) + "\n").encode())
-            except OSError:
-                print("lost the game connection")
-                sock.close()
-                sock = connect(args.host, args.port)
+            sender.send_pose({"seq": seq, "t": round(t, 4), "model": model_name,
+                              "world": [round(v, 4) for i in ARM for v in (world[i].x, world[i].y, world[i].z)],
+                              "image": [round(v, 4) for i in ARM for v in (lm[i].x, lm[i].y)],
+                              "vis": [round(lm[i].visibility, 3) for i in ARM]})
+        status = sender.status()
+        if sender.game_responding != was_responding:
+            print(status)  # only when the game starts or stops answering, not every frame
+            was_responding = sender.game_responding
 
         if not args.no_preview:
             view = frame.copy()
@@ -109,9 +99,12 @@ def main():
             view = cv2.flip(view, 1)
             cv2.putText(view, f"{fps:4.1f} fps   inference {infer_ms:4.1f} ms   {model_name}   sent {seq}   ESC = quit",
                         (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2, cv2.LINE_AA)
+            cv2.putText(view, status, (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                        (0, 255, 0) if sender.game_responding else (0, 165, 255), 2, cv2.LINE_AA)
             cv2.imshow("Pieced live pose", view)
             if cv2.waitKey(1) & 0xFF == 27:
                 break
+    sender.close()
     cap.release()
     cv2.destroyAllWindows()
 

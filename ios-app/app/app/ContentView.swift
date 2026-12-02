@@ -12,18 +12,29 @@ import UIKit
 final class ConnectionModel: ObservableObject {
     let client = StreamClient()
     @Published var state: StreamClient.State = .disconnected
+    @Published var lastAck: Ack?
 
     init() {
-        client.onStateChange = { [weak self] state in self?.state = state }
+        client.onStateChange = { [weak self] state in
+            self?.state = state
+            if state == .connecting { self?.lastAck = nil }
+        }
+        client.onAck = { [weak self] ack in self?.lastAck = ack }
     }
 
-    var isActive: Bool { state == .connected || state == .connecting }
+    var isActive: Bool {
+        switch state {
+        case .connected, .connecting, .noResponse: true
+        case .disconnected, .failed: false
+        }
+    }
 
     var statusText: String {
         switch state {
         case .disconnected: "Not connected"
-        case .connecting: "Connecting…"
+        case .connecting: "Waiting for the game…"
         case .connected: "Streaming to game"
+        case .noResponse: "Game not responding (still sending)"
         case .failed(let reason): "Failed: \(reason)"
         }
     }
@@ -31,10 +42,16 @@ final class ConnectionModel: ObservableObject {
     var statusColor: Color {
         switch state {
         case .connected: .green
-        case .connecting: .orange
+        case .connecting, .noResponse: .orange
         case .failed: .red
         case .disconnected: .secondary
         }
+    }
+
+    /// The game's count of this stream, from its last ack.
+    var statsText: String? {
+        guard let a = lastAck, state == .connected else { return nil }
+        return "Game received \(a.rx) · \(a.dropped) dropped · \(a.recovered) recovered"
     }
 }
 
@@ -43,6 +60,7 @@ struct ContentView: View {
     @StateObject private var motion: MotionManager
     @AppStorage("laptopHost") private var host = ""
     @AppStorage("laptopPort") private var port = 7777
+    @AppStorage("transport") private var transport = TransportKind.udp
 
     init() {
         let connection = ConnectionModel()
@@ -109,13 +127,20 @@ struct ContentView: View {
             .textFieldStyle(.roundedBorder)
             .disabled(connection.isActive)
 
+            Picker("Transport", selection: $transport) {
+                ForEach(TransportKind.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(connection.isActive)
+
             Button(connection.isActive ? "Disconnect" : "Connect") {
                 if connection.isActive {
                     connection.client.disconnect()
                 } else {
                     connection.client.connect(host: host.trimmingCharacters(in: .whitespaces),
                                               port: UInt16(clamping: port),
-                                              deviceName: UIDevice.current.name)
+                                              deviceName: UIDevice.current.name,
+                                              transport: transport)
                     if !motion.isRunning { motion.start() }
                 }
             }
@@ -124,6 +149,11 @@ struct ContentView: View {
             Text(connection.statusText)
                 .font(.footnote)
                 .foregroundStyle(connection.statusColor)
+            if let stats = connection.statsText {
+                Text(stats)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

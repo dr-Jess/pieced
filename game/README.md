@@ -29,10 +29,11 @@ Unity.exe -batchmode -projectPath <path>/game -executeMethod Pieced.Editor.Proto
 
 ## Phone motion stream
 
-`MotionStreamServer` listens on TCP port 7777 for the iOS app (and later the
-CV pipeline). For now `PhoneMotionPunchDetector` turns a sharp phone
-acceleration into a right straight. See `tools/stream/README.md` for the
-protocol and `tools/stream/fake_phone.py` to test without a phone.
+`MotionStreamServer` listens on port 7777 for the iOS app and the CV pipeline,
+over UDP, TCP or both (its `Transport` setting, default both). For now
+`PhoneMotionPunchDetector` turns a sharp phone acceleration into a right
+straight. See `tools/stream/README.md` for the protocol and
+`tools/stream/fake_phone.py` to test without a phone.
 
 ### Camera-tracked hands
 

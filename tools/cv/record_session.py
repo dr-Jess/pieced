@@ -40,7 +40,7 @@ the cue time.
 Output, in recordings/session-<timestamp>/:
     clip.avi      camera video
     frames.json   per-frame laptop timestamp and step
-    phone.jsonl   every phone message, prefixed with its laptop arrival time
+    phone.jsonl   every phone motion sample (one v1-style line each), prefixed with its laptop arrival time
     session.json  step timeline, targets, phone hello, settings
     report.txt    camera rate, phone rate and drops, network jitter
     landmarks_<model>_<device>.csv   MediaPipe results (heavy GPU + full CPU by default)
@@ -53,6 +53,7 @@ import json
 import random
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -60,87 +61,80 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "stream"))
+from pieced_stream import StreamReceiver  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 
 
 # ---------------------------------------------------------------- phone server
 
-class PhoneServer(threading.Thread):
-    """Accepts the phone app's TCP stream and logs each line with its laptop arrival time."""
+class PhoneServer:
+    """Accepts the phone app's stream (protocol v2 over UDP or TCP, legacy v1 over TCP) and logs each new
+    motion sample as one v1-style JSON line with its laptop arrival time, so the analysis scripts read
+    v1 and v2 recordings alike. Repeated samples are logged once; acks go back to the phone."""
 
     def __init__(self, port: int):
-        super().__init__(daemon=True)
-        self.port = port
-        self.running = True
-        self.log = None            # file handle; lines are only written while recording
         self.lock = threading.Lock()
+        self.log = None            # file handle; lines are only written while recording
         self.hello = None
-        self.connected = False
+        self.client = None         # the phone's ClientSession, for drop/recovery counts
+        self.last_stats = None     # counts from the most recent phone session, kept after it leaves
         self.samples = 0
         self.latest_accel = 0.0
         self.rate = 0.0
         self._rate_window = (time.perf_counter(), 0)
-        self.server = socket.create_server(("", port), reuse_port=False)
-        self.server.settimeout(0.5)
+        self.receiver = StreamReceiver(port, on_sample=self._on_sample, on_client=self._on_client,
+                                       http_reply="Pieced recorder is up\n")
 
-    def run(self):
-        while self.running:
-            try:
-                client, address = self.server.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            threading.Thread(target=self._read, args=(client,), daemon=True).start()
+    @property
+    def connected(self) -> bool:
+        return self.client is not None
 
-    def _read(self, client):
-        self.connected = True
-        try:
-            for raw in client.makefile("rb"):
-                t = time.perf_counter()
-                line = raw.decode("utf-8", "replace").strip()
-                if not line:
-                    continue
-                if line.startswith(("GET ", "HEAD ")):  # a browser checking reachability
-                    client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 22\r\n\r\nPieced recorder is up\n")
-                    return
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                with self.lock:
-                    if self.log is not None:
-                        self.log.write(f"{t:.6f}\t{line}\n")
-                if msg.get("type") == "hello":
-                    self.hello = msg
-                elif msg.get("type") == "motion":
-                    self.samples += 1
-                    self.latest_accel = float(np.linalg.norm([msg.get("ax", 0), msg.get("ay", 0), msg.get("az", 0)]))
-                    start, count = self._rate_window
-                    if t - start >= 1.0:
-                        self.rate = (count + 1) / (t - start)
-                        self._rate_window = (t, 0)
-                    else:
-                        self._rate_window = (start, count + 1)
-        except OSError:
-            pass
-        finally:
-            self.connected = False
+    def _on_client(self, client, joined):
+        if client.role not in ("phone", "unknown"):
+            return
+        if joined:
+            self.client = client
+            self.hello = {"type": "hello", "role": client.role, "name": client.name,
+                          "transport": client.transport, "protocol": client.protocol}
+        elif client is self.client:
+            self.last_stats = self.stats()
+            self.client = None
             self.rate = 0.0
-            client.close()
+
+    def _on_sample(self, client, sample, arrival):
+        if client is not self.client:
+            return
+        with self.lock:
+            if self.log is not None:
+                self.log.write(f"{arrival:.6f}\t{json.dumps(sample, separators=(',', ':'))}\n")
+        self.samples += 1
+        self.latest_accel = float(np.linalg.norm([sample.get("ax", 0), sample.get("ay", 0), sample.get("az", 0)]))
+        start, count = self._rate_window
+        if arrival - start >= 1.0:
+            self.rate = (count + 1) / (arrival - start)
+            self._rate_window = (arrival, 0)
+        else:
+            self._rate_window = (start, count + 1)
+
+    def stats(self):
+        c = self.client
+        if c is None:
+            return self.last_stats
+        return {"transport": c.transport, "received": c.received, "dropped": c.dropped, "recovered": c.recovered}
 
     def start_logging(self, path: Path):
         with self.lock:
             self.log = open(path, "w")
 
     def stop(self):
-        self.running = False
+        self.final_stats = self.stats()
         with self.lock:
             if self.log:
                 self.log.close()
                 self.log = None
-        self.server.close()
+        self.receiver.close()
 
 
 class SideCamera(threading.Thread):
@@ -286,7 +280,6 @@ def record(args) -> Path:
         phone = PhoneServer(args.port)
     except OSError as e:
         raise SystemExit(f"Can't listen on port {args.port} ({e}). Stop Unity's Play mode (it uses the same port).")
-    phone.start()
     side = None
     if args.side_camera is not None:
         side = SideCamera(args.side_camera)
@@ -403,7 +396,7 @@ def record(args) -> Path:
         (run / "side_frames.json").write_text(json.dumps({"camera": side_meta, "frames": side.frames}, indent=1))
     (run / "session.json").write_text(json.dumps({
         "hand": args.hand, "protocol": args.protocol, "camera_index": args.camera, "side_camera_index": args.side_camera, "timeline": timeline, "targets": targets,
-        "targets_file": args.targets, "phone_hello": phone.hello, "clock": "time.perf_counter() seconds",
+        "targets_file": args.targets, "phone_hello": phone.hello, "phone_stream": phone.final_stats, "clock": "time.perf_counter() seconds",
         "awdl_active_at_start": awdl_at_start, "awdl_active_at_end": awdl_active()}, indent=1))
     print(f"Saved {len(frames)} frames{f' (+{len(side.frames)} side)' if side else ''} and "
           f"{phone.samples} phone samples to {run}")
@@ -445,6 +438,10 @@ def report(run: Path) -> str:
                   f"p95 {np.percentile(extra, 95):.1f} ms, p99 {np.percentile(extra, 99):.1f} ms, max {extra.max():.1f} ms",
                   f"Phone vs laptop clock drift: {drift:.3f} ms per second (from a line fit; jitter makes this rough)"]
     session = json.loads((run / "session.json").read_text())
+    stream = session.get("phone_stream")
+    if stream:
+        lines.append(f"Phone stream over {stream['transport'].upper()}: {stream['received']} samples, "
+                     f"{stream['dropped']} lost, {stream['recovered']} recovered from repeats (whole session)")
     if "awdl_active_at_start" in session:
         lines.append(f"AWDL (AirDrop radio, causes Wi-Fi stalls): {'ON' if session['awdl_active_at_start'] else 'off'} "
                      f"at start, {'ON' if session['awdl_active_at_end'] else 'off'} at end")

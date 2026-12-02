@@ -25,13 +25,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=7777)
     parser.add_argument("--hz", type=float, default=100.0)
     parser.add_argument("--punch-every", type=float, default=2.0, help="seconds between fake punches (0 = never)")
+    parser.add_argument("--name", default="fake_phone.py", help="shown in the game (run two with different names to test two phones)")
     parser.add_argument("--seconds", type=float, default=0.0, help="stop after this long (0 = run until Ctrl+C)")
     args = parser.parse_args()
 
     with socket.create_connection((args.host, args.port), timeout=5) as sock:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         send = lambda msg: sock.sendall((json.dumps(msg, separators=(",", ":")) + "\n").encode())
-        send({"type": "hello", "role": "phone", "name": "fake_phone.py", "protocol": PROTOCOL})
+        send({"type": "hello", "role": "phone", "name": args.name, "protocol": PROTOCOL})
         print(f"connected to {args.host}:{args.port}, streaming at {args.hz:g} Hz (Ctrl+C to stop)")
 
         period = 1.0 / args.hz

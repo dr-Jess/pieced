@@ -90,9 +90,16 @@ namespace Pieced.Editor
             Set(poseDriver, "leftTarget", leftTarget); Set(poseDriver, "rightTarget", rightTarget);
             Set(poseDriver, "leftGuard", leftGuard); Set(poseDriver, "rightGuard", rightGuard);
             Set(poseDriver, "leftController", leftController); Set(poseDriver, "rightController", rightController);
-            var phoneFusion = systems.AddComponent<PhoneFistFusion>();  // phone + camera tracking for the phone fist
-            Set(phoneFusion, "server", stream);
-            Set(poseDriver, "phoneFusion", phoneFusion);
+            // phone + camera tracking, one per fist (up to two phones)
+            foreach (var (hand, field) in new[] { (PunchHand.Left, "leftPhone"), (PunchHand.Right, "rightPhone") })
+            {
+                var fusion = systems.AddComponent<PhoneFistFusion>();
+                Set(fusion, "server", stream);
+                var so = new SerializedObject(fusion);
+                so.FindProperty("phoneHand").enumValueIndex = (int)hand;
+                so.ApplyModifiedPropertiesWithoutUndo();
+                Set(poseDriver, field, fusion);
+            }
 
             var manager = systems.AddComponent<PrototypeGameManager>();
             Set(manager, "resetEventSource", input); Set(manager, "bag", bag);

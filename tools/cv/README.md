@@ -80,15 +80,19 @@ Start the game's Play mode first; the script keeps retrying until it can connect
 when tracking starts. A preview window shows the tracked arms, the frame rate and the inference
 time (`--no-preview` hides it).
 
-**Phone fist (phone + camera fusion).** With the phone app streaming too, the fist holding the phone
-can use the fusion filter (real depth) instead of camera-only depth:
-1. In Play mode, press **H** if the phone is in your left hand (the status line says which hand).
-2. Stand in guard, press **C** and hold still for 1 s.
-3. When the status says *SLIDE*, slide that fist side to side for 4 s (straight across, as in the
-   recordings' `calib_slide` step). This tells the game which way the camera faces.
+**Phone fists (phone + camera fusion).** With the phone app streaming too, a fist holding a phone
+uses the fusion filter (real depth) instead of camera-only depth. One or two phones work, one per
+hand: the first phone to connect is the right fist, the second the left.
+1. In Play mode, check the status line says which phone is in which hand. Press **H** to swap them
+   (with one phone, H moves it to the other hand).
+2. Press **C**, then get into guard during the 3 s countdown and hold still for 1 s after it.
+3. When the status says *SLIDE*, slide the phone fist(s) side to side for 4 s (straight across, as
+   in the recordings' `calib_slide` step; with two phones, slide both together). This tells the
+   game which way the camera faces in each phone's compass frame.
 
-The status line then shows the live depth. Press C again to recalibrate if you move or turn. The
-other hand stays camera-only.
+The status line then shows the live depth per fist. Press C again to recalibrate if you move or
+turn; swapping hands or reconnecting a phone also needs a recalibration. A fist without a phone
+stays camera-only.
 
 ## Fusion filter (phone + camera)
 

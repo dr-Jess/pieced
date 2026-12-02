@@ -1,8 +1,10 @@
+using System;
 using Pieced.Input;
 using Pieced.Networking;
 using Pieced.Player;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Serialization;
 
 namespace Pieced.Tracking
 {
@@ -13,9 +15,11 @@ namespace Pieced.Tracking
     /// scene's guard pose and movement from there is scaled by <see cref="gain"/>. MediaPipe badly under-reads
     /// motion toward the camera, so depth is multiplied (2.5x by default; [ and ] adjust it live).
     ///
-    /// The fist holding the phone switches to <see cref="PhoneFistFusion"/> (phone + camera, real depth) once it's
-    /// calibrated: press C in guard with the phone streaming, then slide that fist side to side. H switches which
-    /// hand holds the phone. Until then, and whenever the phone drops out, it's camera-only like the other hand.
+    /// A fist holding a phone switches to <see cref="PhoneFistFusion"/> (phone + camera, real depth) once it's
+    /// calibrated: press C in guard with the phone(s) streaming, then slide the phone fist(s) side to side. Up to two
+    /// phones, one per hand: the first to connect goes to <see cref="firstPhoneHand"/>, the second to the other hand,
+    /// and H swaps them (or moves a lone phone to the other hand). A fist without a phone, or whose phone drops out,
+    /// is camera-only.
     ///
     /// While pose data is arriving, the scripted punch controllers are disabled so they don't fight over the
     /// targets; they come back if the CV client stops. The physics gloves keep chasing the targets as before.
@@ -37,9 +41,15 @@ namespace Pieced.Tracking
         [Tooltip("Pose frames arrive at ~30 Hz; the target glides to each new one over this time so the physics " +
                  "gloves see smooth motion instead of 30 Hz jumps (adds about half this in latency).")]
         [SerializeField] private float glideTime = 1f / 30f;
+        [Tooltip("Seconds between pressing C and calibrating, to get from the keyboard into guard.")]
+        [SerializeField] private float calibrationDelay = 3f;
         [SerializeField] private bool showStatus = true;
-        [Tooltip("Phone + camera tracking for the fist holding the phone (added at runtime if empty).")]
-        [SerializeField] private PhoneFistFusion phoneFusion;
+        [Tooltip("Phone + camera tracking per fist (added at runtime if empty).")]
+        [SerializeField] private PhoneFistFusion leftPhone;
+        [FormerlySerializedAs("phoneFusion")]
+        [SerializeField] private PhoneFistFusion rightPhone;
+        [Tooltip("The hand the first phone to connect goes to; a second phone goes to the other hand.")]
+        [SerializeField] private PunchHand firstPhoneHand = PunchHand.Right;
         [Tooltip("Game metres per real metre for the fused (phone) fist: x sideways, y up, z forward.")]
         [SerializeField] private Vector3 fusedGain = Vector3.one;
 
@@ -53,17 +63,19 @@ namespace Pieced.Tracking
         }
 
         private Hand[] hands;
+        private PhoneFistFusion[] phones; // [left, right]
         private bool calibrated, driving, calibrateNext;
         private double lastPoseTime = double.NegativeInfinity;
+        private double calibrateAt = double.PositiveInfinity; // countdown after C
         private float glideStart;
         private long poses;
         private InputAction calibrateAction, depthUpAction, depthDownAction, phoneHandAction;
         private GUIStyle style;
 
         public bool IsDriving => driving;
-        public PhoneFistFusion PhoneFusion => phoneFusion;
-        private int PhoneHandIndex => phoneFusion != null && phoneFusion.PhoneHand == PunchHand.Left ? 0 : 1;
-        private bool Fused(int i) => phoneFusion != null && phoneFusion.IsTracking && i == PhoneHandIndex;
+        public PhoneFistFusion LeftPhone => leftPhone;
+        public PhoneFistFusion RightPhone => rightPhone;
+        private bool Fused(int i) => phones[i].IsTracking;
 
         private void Awake()
         {
@@ -75,20 +87,10 @@ namespace Pieced.Tracking
                            shoulder = PoseSample.RightShoulder, wrist = PoseSample.RightWrist },
             };
             calibrateAction = new InputAction("Calibrate Guard", InputActionType.Button, "<Keyboard>/c");
-            calibrateAction.performed += _ =>
-            {
-                calibrateNext = true;
-                if (phoneFusion != null && phoneFusion.PhoneConnected) phoneFusion.BeginCalibration();
-            };
+            calibrateAction.performed += _ => calibrateAt = Time.realtimeSinceStartupAsDouble + calibrationDelay;
             phoneHandAction = new InputAction("Switch Phone Hand", InputActionType.Button, "<Keyboard>/h");
-            phoneHandAction.performed += _ =>
-            {
-                if (phoneFusion != null)
-                    phoneFusion.PhoneHand = phoneFusion.PhoneHand == PunchHand.Left ? PunchHand.Right : PunchHand.Left;
-            };
-            if (phoneFusion == null) phoneFusion = GetComponent<PhoneFistFusion>();
-            if (phoneFusion == null) phoneFusion = gameObject.AddComponent<PhoneFistFusion>();
-            phoneFusion.Attach(server);
+            phoneHandAction.performed += _ => SwapPhones();
+            SetUpPhones();
             depthUpAction = new InputAction("Depth Gain Up", InputActionType.Button, "<Keyboard>/rightBracket");
             depthUpAction.performed += _ => gain.z = Mathf.Min(gain.z + 0.25f, 6f);
             depthDownAction = new InputAction("Depth Gain Down", InputActionType.Button, "<Keyboard>/leftBracket");
@@ -98,19 +100,83 @@ namespace Pieced.Tracking
         private void OnEnable()
         {
             calibrateAction.Enable(); depthUpAction.Enable(); depthDownAction.Enable(); phoneHandAction.Enable();
-            if (server != null) server.PoseReceived += OnPose;
+            if (server != null)
+            {
+                server.PoseReceived += OnPose;
+                server.SampleReceived += OnPhoneSample;
+                server.ClientDisconnected += OnClientGone;
+            }
         }
 
         private void OnDisable()
         {
             calibrateAction.Disable(); depthUpAction.Disable(); depthDownAction.Disable(); phoneHandAction.Disable();
-            if (server != null) server.PoseReceived -= OnPose;
+            if (server != null)
+            {
+                server.PoseReceived -= OnPose;
+                server.SampleReceived -= OnPhoneSample;
+                server.ClientDisconnected -= OnClientGone;
+            }
             SetDriving(false);
         }
 
         private void OnDestroy()
         {
             calibrateAction?.Dispose(); depthUpAction?.Dispose(); depthDownAction?.Dispose(); phoneHandAction?.Dispose();
+        }
+
+        private void SetUpPhones()
+        {
+            // explicit null checks: Unity's destroyed-object null doesn't work with ??
+            var existing = GetComponents<PhoneFistFusion>();
+            foreach (var f in existing)
+            {
+                if (f == leftPhone || f == rightPhone) continue;
+                if (leftPhone == null && f.PhoneHand == PunchHand.Left) leftPhone = f;
+                else if (rightPhone == null) rightPhone = f;
+                else if (leftPhone == null) leftPhone = f;
+            }
+            if (leftPhone == null) leftPhone = gameObject.AddComponent<PhoneFistFusion>();
+            if (rightPhone == null) rightPhone = gameObject.AddComponent<PhoneFistFusion>();
+            leftPhone.PhoneHand = PunchHand.Left;
+            rightPhone.PhoneHand = PunchHand.Right;
+            phones = new[] { leftPhone, rightPhone };
+            foreach (var phone in phones) phone.Attach(server);
+        }
+
+        /// <summary>A phone we haven't seen goes to the first free hand (<see cref="firstPhoneHand"/> first).</summary>
+        private void OnPhoneSample(MotionSample s)
+        {
+            if (s.role != "phone" || leftPhone.PhoneId == s.clientId || rightPhone.PhoneId == s.clientId) return;
+            int first = firstPhoneHand == PunchHand.Left ? 0 : 1;
+            int free = phones[first].PhoneId < 0 ? first : phones[1 - first].PhoneId < 0 ? 1 - first : -1;
+            if (free < 0) return; // two phones already
+            phones[free].Bind(s.clientId, ClientName(s.clientId));
+            Debug.Log($"[PoseHandDriver] Phone #{s.clientId} '{phones[free].PhoneName}' is the {(free == 0 ? "left" : "right")} fist. H swaps hands.");
+        }
+
+        private void OnClientGone(StreamClientInfo client)
+        {
+            foreach (var phone in phones)
+                if (phone.PhoneId == client.Id) phone.Bind(-1);
+        }
+
+        /// <summary>H: swap the two phones between hands (one phone moves to the other hand). Both need calibrating again.</summary>
+        private void SwapPhones()
+        {
+            int leftId = leftPhone.PhoneId, rightId = rightPhone.PhoneId;
+            string leftName = leftPhone.PhoneName, rightName = rightPhone.PhoneName;
+            leftPhone.Bind(-1); rightPhone.Bind(-1); // so neither keeps the other's clock and convention
+            leftPhone.Bind(rightId, rightName);
+            rightPhone.Bind(leftId, leftName);
+        }
+
+        private string ClientName(int id)
+        {
+            if (server != null)
+                foreach (var c in server.Clients)
+                    if (c.Id == id) return string.IsNullOrEmpty(c.Name) ? $"#{id}" : c.Name;
+            return $"#{id}";
         }
 
         /// <summary>MediaPipe world axes (+x your left, +y down, -z toward camera) to game camera axes.</summary>
@@ -144,6 +210,14 @@ namespace Pieced.Tracking
             glideStart = Time.time;
         }
 
+        private void Update()
+        {
+            if (Time.realtimeSinceStartupAsDouble < calibrateAt) return;
+            calibrateAt = double.PositiveInfinity;
+            calibrateNext = true; // camera-only guard: the next pose frame
+            foreach (var phone in phones) if (phone.PhoneConnected) phone.BeginCalibration();
+        }
+
         private void FixedUpdate()
         {
             if (driving && Time.realtimeSinceStartupAsDouble - lastPoseTime > staleAfter) SetDriving(false);
@@ -156,7 +230,7 @@ namespace Pieced.Tracking
                 if (Fused(i))
                 {
                     // phone + camera: updated at the phone's 100 Hz, no gliding needed
-                    hand.target.localPosition = hand.to = hand.guard.localPosition + Vector3.Scale(fusedGain, phoneFusion.Offset);
+                    hand.target.localPosition = hand.to = hand.guard.localPosition + Vector3.Scale(fusedGain, phones[i].Offset);
                     hand.from = hand.to;
                 }
                 else hand.target.localPosition = Vector3.Lerp(hand.from, hand.to, t);
@@ -186,7 +260,14 @@ namespace Pieced.Tracking
                 ? $"Hands: camera pose ({poses} frames). Depth gain {gain.z:0.00}x ([ / ] to change). " +
                   "C = recalibrate guard. F1 = show tracked fists"
                 : "Hands: scripted (keyboard). Start tools/cv/live_pose.py to track your arms.";
-            if (phoneFusion != null && (driving || phoneFusion.PhoneConnected)) text += "\n" + phoneFusion.Status;
+            double countdown = calibrateAt - Time.realtimeSinceStartupAsDouble;
+            if (countdown < double.PositiveInfinity) text += $"\nGET INTO GUARD: calibrating in {Math.Ceiling(countdown):0}...";
+            bool anyPhone = leftPhone.PhoneId >= 0 || rightPhone.PhoneId >= 0;
+            if (driving || anyPhone)
+            {
+                text += "\n" + leftPhone.Status + "\n" + rightPhone.Status;
+                if (anyPhone) text += "\nC = calibrate phone fists, H = swap phone hands";
+            }
             var size = style.CalcSize(new GUIContent(text));
             var rect = new Rect(Screen.width - size.x - 12, Screen.height - size.y - 12, size.x + 4, size.y + 4);
             GUI.color = new Color(0, 0, 0, 0.55f);

@@ -7,7 +7,7 @@ using UnityEngine;
 namespace Pieced.Tracking
 {
     /// <summary>
-    /// Tracks the fist holding the phone by fusing the phone's motion (100 Hz) with the camera's wrist pixel (30 Hz):
+    /// Tracks one fist holding a phone by fusing the phone's motion (100 Hz) with the camera's wrist pixel (30 Hz):
     /// the live version of tools/cv/fusion.py (see <see cref="FistFusionRunner"/>). Unlike camera-only tracking it
     /// gets depth (toward the camera) from the phone, so punches reach their real length.
     ///
@@ -16,11 +16,14 @@ namespace Pieced.Tracking
     ///   2. slide the phone fist side to side (4 s): which way the camera faces in the phone's compass frame
     /// <see cref="Offset"/> is then the fist's position relative to guard, in metres: x = your right, y = up,
     /// z = toward the camera.
+    ///
+    /// Each instance follows one hand and one phone (<see cref="Bind"/>); with two phones, use one per hand
+    /// (<see cref="PoseHandDriver"/> hands out phones as they connect).
     /// </summary>
     public sealed class PhoneFistFusion : MonoBehaviour
     {
         [SerializeField] private MotionStreamServer server;
-        [Tooltip("The hand holding the phone.")]
+        [Tooltip("The hand holding this phone.")]
         [SerializeField] private PunchHand phoneHand = PunchHand.Right;
         [Tooltip("Filter settings; defaults match tools/cv/fusion.py. Camera geometry is set by calibration.")]
         [SerializeField] private FistFusionParams filterSettings = new FistFusionParams();
@@ -45,6 +48,8 @@ namespace Pieced.Tracking
         private enum Phase { Uncalibrated, HoldGuard, Slide, Tracking }
 
         private Phase phase = Phase.Uncalibrated;
+    private int phoneId = -1;
+    private string phoneName = "";
         private double phaseStart;
         private FistFusionRunner runner;
         private readonly StillDetector still = new StillDetector();
@@ -66,7 +71,10 @@ namespace Pieced.Tracking
         public bool IsTracking => phase == Phase.Tracking && runner != null &&
                                   Time.realtimeSinceStartupAsDouble - lastPhoneLocal < staleAfter;
         public bool IsCalibrating => phase == Phase.HoldGuard || phase == Phase.Slide;
-        public bool PhoneConnected => Time.realtimeSinceStartupAsDouble - lastPhoneLocal < staleAfter;
+        public bool PhoneConnected => phoneId >= 0 && Time.realtimeSinceStartupAsDouble - lastPhoneLocal < staleAfter;
+    /// <summary>Stream client id of the phone this fist follows; -1 if none.</summary>
+    public int PhoneId => phoneId;
+    public string PhoneName => phoneName;
         /// <summary>Fist position relative to guard, metres, game axes (x = your right, y = up, z = toward the camera).</summary>
         public Vector3 Offset => runner == null ? Vector3.zero : new Vector3((float)runner.State[0], (float)runner.State[1], (float)runner.State[2]);
         public bool AtGuard => runner != null && runner.NearGuard;
@@ -76,18 +84,20 @@ namespace Pieced.Tracking
         {
             get
             {
-                string hand = phoneHand == PunchHand.Left ? "left" : "right";
+                string hand = phoneHand == PunchHand.Left ? "Left" : "Right";
+                if (phoneId < 0) return $"{hand} fist: camera only (no phone)";
+                hand += $" fist, phone '{phoneName}'";
                 switch (phase)
                 {
-                    case Phase.HoldGuard: return $"Phone fist ({hand}): HOLD GUARD STILL...";
-                    case Phase.Slide: return $"Phone fist ({hand}): SLIDE YOUR FIST SIDE TO SIDE ({Math.Max(0, slideTime - (Time.realtimeSinceStartupAsDouble - phaseStart)):0.0} s)";
+                    case Phase.HoldGuard: return $"{hand}: HOLD GUARD STILL...";
+                    case Phase.Slide: return $"{hand}: SLIDE YOUR FIST SIDE TO SIDE ({Math.Max(0, slideTime - (Time.realtimeSinceStartupAsDouble - phaseStart)):0.0} s)";
                     case Phase.Tracking:
                         return IsTracking
-                            ? $"Phone fist ({hand}): fused, depth {Offset.z * 100:+0;-0} cm{(AtGuard ? " (guard)" : "")}. C = recalibrate, H = switch hand"
-                            : $"Phone fist ({hand}): waiting for the phone";
+                            ? $"{hand}: fused, depth {Offset.z * 100:+0;-0} cm{(AtGuard ? " (guard)" : "")}"
+                            : $"{hand}: waiting for the phone (camera only)";
                     default:
-                        return !PhoneConnected ? $"Phone fist ({hand}): no phone connected (camera only)"
-                             : $"Phone fist ({hand}): press C in guard to calibrate{note}. H = switch hand";
+                        return !PhoneConnected ? $"{hand}: waiting for the phone (camera only)"
+                             : $"{hand}: press C in guard to calibrate{note}";
                 }
             }
         }
@@ -99,6 +109,23 @@ namespace Pieced.Tracking
             Unsubscribe();
             server = motionServer;
             if (isActiveAndEnabled) Subscribe();
+        }
+
+        /// <summary>Follow this stream client's phone (or none, with -1). A different phone needs calibrating again.</summary>
+        public void Bind(int clientId, string name = "")
+        {
+            phoneName = name ?? "";
+            if (clientId == phoneId) return;
+            phoneId = clientId;
+            // the clock offset, attitude convention and still detector all belong to the old phone
+            phoneOffset = double.PositiveInfinity;
+            lastPhoneLocal = double.NegativeInfinity;
+            gravityErrorDirect = gravityErrorInverse = 0;
+            attitudeInverse = false;
+            still.Reset();
+            leakyVx = leakyVy = 0; lastPhoneT = double.NaN;
+            if (clientId < 0) { phase = Phase.Uncalibrated; runner = null; note = ""; }
+            else Uncalibrate("new phone");
         }
 
         /// <summary>Start calibrating: hold guard, then slide. Needs the phone and the camera.</summary>
@@ -136,7 +163,7 @@ namespace Pieced.Tracking
 
         private void OnPhone(MotionSample s)
         {
-            if (s.role != "phone") return;
+            if (s.role != "phone" || s.clientId != phoneId) return;
             lastPhoneLocal = s.receivedTime;
             phoneOffset = Math.Min(phoneOffset, s.receivedTime - s.deviceTime); // fastest sample ≈ no network delay
             double t = s.deviceTime + phoneOffset;
@@ -238,7 +265,7 @@ namespace Pieced.Tracking
             still.Reset();
             note = "";
             SetPhase(Phase.Tracking);
-            Debug.Log($"[PhoneFistFusion] Calibrated {phoneHand} hand: guard pixel ({prm.guardU:0}, {prm.guardV:0}), guard " +
+            Debug.Log($"[PhoneFistFusion] Calibrated {phoneHand} hand (phone #{phoneId} '{phoneName}'): guard pixel ({prm.guardU:0}, {prm.guardV:0}), guard " +
                       $"{prm.guardZ:0.00} m from the camera, heading ({sideX:0.00}, {sideY:0.00}), slide straightness {l1 / Math.Max(l2, 1e-9):0}x");
         }
 

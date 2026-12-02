@@ -44,6 +44,8 @@ def main():
     p.add_argument("--model", default="heavy", choices=["lite", "full", "heavy"])
     p.add_argument("--delegate", default="GPU", choices=["CPU", "GPU"])
     p.add_argument("--no-preview", action="store_true")
+    p.add_argument("--profile", action="store_true",
+                   help="print per-stage timings every 3 s (camera wait, convert, inference, send, preview)")
     args = p.parse_args()
 
     landmarker = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
@@ -63,16 +65,22 @@ def main():
     model_name = f"{args.model}_{args.delegate.lower()}"
     seq, start = 0, time.perf_counter()
     fps, infer_ms, last_report = 0.0, 0.0, time.perf_counter()
+    prof, next_prof = {k: [] for k in ("wait", "convert", "infer", "send", "preview", "loop")}, time.perf_counter() + 3
     while True:
+        r0 = time.perf_counter()
         ok, frame = cap.read()
         if not ok:
             continue
         t = time.perf_counter()
+        prof["wait"].append((t - r0) * 1000)
         fmt, conv = (mp.ImageFormat.SRGBA, cv2.COLOR_BGR2RGBA) if args.delegate == "GPU" else (mp.ImageFormat.SRGB, cv2.COLOR_BGR2RGB)
         image = mp.Image(image_format=fmt, data=cv2.cvtColor(frame, conv))
         t0 = time.perf_counter()
+        prof["convert"].append((t0 - t) * 1000)
         result = landmarker.detect_for_video(image, int((t - start) * 1000))
-        infer_ms = 0.9 * infer_ms + 0.1 * (time.perf_counter() - t0) * 1000
+        t1 = time.perf_counter()
+        prof["infer"].append((t1 - t0) * 1000)
+        infer_ms = 0.9 * infer_ms + 0.1 * (t1 - t0) * 1000
         fps = 0.9 * fps + 0.1 / max(t - last_report, 1e-3)
         last_report = t
 
@@ -83,6 +91,8 @@ def main():
                               "world": [round(v, 4) for i in ARM for v in (world[i].x, world[i].y, world[i].z)],
                               "image": [round(v, 4) for i in ARM for v in (lm[i].x, lm[i].y)],
                               "vis": [round(lm[i].visibility, 3) for i in ARM]})
+        t2 = time.perf_counter()
+        prof["send"].append((t2 - t1) * 1000)
         status = sender.status()
         if sender.game_responding != was_responding:
             print(status)  # only when the game starts or stops answering, not every frame
@@ -104,6 +114,17 @@ def main():
             cv2.imshow("Pieced live pose", view)
             if cv2.waitKey(1) & 0xFF == 27:
                 break
+        t3 = time.perf_counter()
+        prof["preview"].append((t3 - t2) * 1000)
+        prof["loop"].append((t3 - r0) * 1000)
+        if args.profile and t3 >= next_prof:
+            # wait ~0 ms means a frame was already queued: the loop is behind and frames are getting stale
+            stale = np.mean(np.array(prof["wait"]) < 2) * 100
+            print("  ".join(f"{k} {np.median(v):5.1f}/{np.percentile(v, 95):5.1f}" for k, v in prof.items()) +
+                  f"  ms (p50/p95) | frame read -> sent {np.median(prof['convert']) + np.median(prof['infer']) + np.median(prof['send']):.1f} ms"
+                  f" | frames already waiting {stale:.0f}% | {fps:.1f} fps", flush=True)
+            prof = {k: [] for k in prof}
+            next_prof = t3 + 3
     sender.close()
     cap.release()
     cv2.destroyAllWindows()

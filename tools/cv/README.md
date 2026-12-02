@@ -94,6 +94,17 @@ The status line then shows the live depth per fist. Press C again to recalibrate
 turn; swapping hands or reconnecting a phone also needs a recalibration. A fist without a phone
 stays camera-only.
 
+**Punch types.** Each phone fist runs `punch_detect.py`'s rules (ported to `PunchDetector.cs`),
+which name every punch straight, hook or uppercut from its direction in the first ~50-100 ms.
+To measure and tune them, record labelled punches and score them:
+
+    .venv/bin/python record_session.py --camera 0 --protocol punch_types --punches 8 [--hand left]
+    .venv/bin/python benchmark_punches.py recordings/session-<timestamp> [--set hook_ratio=0.6 ...]
+
+Throw ONE punch of the prompted type with the phone fist on each beep. The report has a confusion
+matrix (prompted vs detected type), misses, double fires and latency. After changing a threshold,
+change it in `PunchDetector.cs` too and re-export the parity fixture (`export_punch_fixture.py`).
+
 ## Fusion filter (phone + camera)
 
 - `fusion.py`: the filter, written the way it has to run live. The phone predicts at 100 Hz.

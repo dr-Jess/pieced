@@ -120,7 +120,7 @@ namespace Pieced.Tests
             client.Connect("127.0.0.1", server.BoundPort);
             Send(client, "{\"type\":\"hello\",\"role\":\"cv\",\"name\":\"test\",\"protocol\":1}\n" + Pose(1, 0, 0, 0));
             yield return WaitUntil(() => driver.IsDriving, "Driver never took over the hands.");
-            Assert.That(right.enabled, Is.False, "Scripted punches should pause while the camera drives the hands.");
+            Assert.That(right.ListenToSources, Is.False, "Keyboard/demo punches should pause while the camera drives the hands.");
 
             // Right wrist 20 cm toward the camera (MediaPipe -z) and 10 cm to the player's right (MediaPipe -x).
             Send(client, Pose(2, -0.10f, 0f, -0.20f));
@@ -132,7 +132,7 @@ namespace Pieced.Tests
 
             client.Close();
             yield return WaitUntil(() => !driver.IsDriving, "Driver should hand control back when poses stop.");
-            Assert.That(right.enabled, Is.True);
+            Assert.That(right.ListenToSources, Is.True);
         }
 
         [UnityTest]

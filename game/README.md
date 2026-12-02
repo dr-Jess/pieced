@@ -42,7 +42,13 @@ wrist is placed relative to its own shoulder. The first pose received is taken a
 and `C` recalibrates (hold guard and press it). Movement from guard is scaled by `gain` on the
 component. Depth defaults to 2.5x, because MediaPipe under-reads motion toward the camera; press
 `[` and `]` to adjust it live in steps of 0.25. While
-poses arrive, the scripted punch controllers pause. The physics gloves chase the targets as usual.
+poses arrive, keyboard and demo punches pause. The physics gloves chase the targets as usual.
+
+A fist holding a calibrated phone (see `tools/cv/README.md`; one or two phones) runs a punch
+detector. With discrete punches on (the default; `M` toggles), each detected punch (straight,
+hook or uppercut) throws that hand's scripted punch from wherever it is, so it always reaches
+the bag, then the hand blends back to tracking. With it off, the phone fist only follows its
+tracked motion, at real reach.
 Press `F1` to see the tracked bare fists next to the gloves.
 
 ### Phone drift scene

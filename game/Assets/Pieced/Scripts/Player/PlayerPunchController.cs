@@ -33,6 +33,9 @@ namespace Pieced.Player
 
         public PunchHand Hand => hand;
         public bool IsPunching => phase != Phase.Guard;
+        /// <summary>Off: ignore the punch event sources (keyboard, demo, ...); only <see cref="Request"/> starts punches.
+        /// <see cref="Pieced.Tracking.PoseHandDriver"/> turns it off while tracking your arms.</summary>
+        public bool ListenToSources { get; set; } = true;
 
         private void OnEnable()
         {
@@ -52,6 +55,12 @@ namespace Pieced.Player
         }
 
         private void HandlePunch(PunchEvent punch)
+        {
+            if (ListenToSources) Request(punch);
+        }
+
+        /// <summary>Throw this punch now, or queue it if one is still extending.</summary>
+        public void Request(PunchEvent punch)
         {
             if (punch.hand != hand) return;
             if (phase == Phase.Guard || phase == Phase.Retract) Play(punch);

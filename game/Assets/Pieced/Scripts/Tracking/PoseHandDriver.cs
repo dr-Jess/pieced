@@ -21,8 +21,13 @@ namespace Pieced.Tracking
     /// and H swaps them (or moves a lone phone to the other hand). A fist without a phone, or whose phone drops out,
     /// is camera-only.
     ///
-    /// While pose data is arriving, the scripted punch controllers are disabled so they don't fight over the
-    /// targets; they come back if the CV client stops. The physics gloves keep chasing the targets as before.
+    /// Discrete punches (default; M toggles): each phone fist runs <see cref="PunchDetector"/> (via
+    /// <see cref="PhonePunchEventSource"/>). When it detects a punch, that hand's <see cref="PlayerPunchController"/>
+    /// throws the scripted punch of that type from wherever the hand is, so it always reaches the bag, then the hand
+    /// blends back to tracking. With M off, the phone fist just follows the fused tracking (real reach).
+    ///
+    /// While pose data is arriving the controllers ignore their usual sources (keyboard, demo); they come back if
+    /// the CV client stops. The physics gloves keep chasing the targets as before.
     /// Show the tracked (bare) fists with F1.
     /// </summary>
     [DefaultExecutionOrder(-10)] // move the tracked hands before the gloves chase them
@@ -48,6 +53,12 @@ namespace Pieced.Tracking
         [SerializeField] private PhoneFistFusion leftPhone;
         [FormerlySerializedAs("phoneFusion")]
         [SerializeField] private PhoneFistFusion rightPhone;
+        [Tooltip("Punch detection per phone fist (added at runtime if empty).")]
+        [SerializeField] private PhonePunchEventSource leftPunches, rightPunches;
+        [Tooltip("On: a detected punch throws the scripted punch of that type at the bag. Off: tracked motion only. M toggles.")]
+        [SerializeField] private bool discretePunches = true;
+        [Tooltip("After a scripted punch, time to blend back to the tracked hand, s.")]
+        [SerializeField] private float handBackTime = 0.12f;
         [Tooltip("The hand the first phone to connect goes to; a second phone goes to the other hand.")]
         [SerializeField] private PunchHand firstPhoneHand = PunchHand.Right;
         [Tooltip("Game metres per real metre for the fused (phone) fist: x sideways, y up, z forward.")]
@@ -60,6 +71,11 @@ namespace Pieced.Tracking
             public int shoulder, wrist;
             public Vector3 neutral;   // wrist - shoulder (game axes) at guard calibration
             public Vector3 from, to;  // glide between pose frames, in the target's parent space
+            public bool scripted;     // a detected punch is playing on the controller
+            public float handBackStart;
+            public Vector3 handBackFrom;
+            public Quaternion handBackRotation;
+            public string lastPunch;
         }
 
         private Hand[] hands;
@@ -69,7 +85,7 @@ namespace Pieced.Tracking
         private double calibrateAt = double.PositiveInfinity; // countdown after C
         private float glideStart;
         private long poses;
-        private InputAction calibrateAction, depthUpAction, depthDownAction, phoneHandAction;
+        private InputAction calibrateAction, depthUpAction, depthDownAction, phoneHandAction, punchModeAction;
         private GUIStyle style;
 
         public bool IsDriving => driving;
@@ -90,6 +106,8 @@ namespace Pieced.Tracking
             calibrateAction.performed += _ => calibrateAt = Time.realtimeSinceStartupAsDouble + calibrationDelay;
             phoneHandAction = new InputAction("Switch Phone Hand", InputActionType.Button, "<Keyboard>/h");
             phoneHandAction.performed += _ => SwapPhones();
+            punchModeAction = new InputAction("Toggle Discrete Punches", InputActionType.Button, "<Keyboard>/m");
+            punchModeAction.performed += _ => discretePunches = !discretePunches;
             SetUpPhones();
             depthUpAction = new InputAction("Depth Gain Up", InputActionType.Button, "<Keyboard>/rightBracket");
             depthUpAction.performed += _ => gain.z = Mathf.Min(gain.z + 0.25f, 6f);
@@ -99,7 +117,8 @@ namespace Pieced.Tracking
 
         private void OnEnable()
         {
-            calibrateAction.Enable(); depthUpAction.Enable(); depthDownAction.Enable(); phoneHandAction.Enable();
+            calibrateAction.Enable(); depthUpAction.Enable(); depthDownAction.Enable(); phoneHandAction.Enable(); punchModeAction.Enable();
+            leftPunches.PunchPerformed += OnDetectedPunch; rightPunches.PunchPerformed += OnDetectedPunch;
             if (server != null)
             {
                 server.PoseReceived += OnPose;
@@ -110,7 +129,8 @@ namespace Pieced.Tracking
 
         private void OnDisable()
         {
-            calibrateAction.Disable(); depthUpAction.Disable(); depthDownAction.Disable(); phoneHandAction.Disable();
+            calibrateAction.Disable(); depthUpAction.Disable(); depthDownAction.Disable(); phoneHandAction.Disable(); punchModeAction.Disable();
+            leftPunches.PunchPerformed -= OnDetectedPunch; rightPunches.PunchPerformed -= OnDetectedPunch;
             if (server != null)
             {
                 server.PoseReceived -= OnPose;
@@ -122,7 +142,7 @@ namespace Pieced.Tracking
 
         private void OnDestroy()
         {
-            calibrateAction?.Dispose(); depthUpAction?.Dispose(); depthDownAction?.Dispose(); phoneHandAction?.Dispose();
+            calibrateAction?.Dispose(); depthUpAction?.Dispose(); depthDownAction?.Dispose(); phoneHandAction?.Dispose(); punchModeAction?.Dispose();
         }
 
         private void SetUpPhones()
@@ -142,6 +162,20 @@ namespace Pieced.Tracking
             rightPhone.PhoneHand = PunchHand.Right;
             phones = new[] { leftPhone, rightPhone };
             foreach (var phone in phones) phone.Attach(server);
+            if (leftPunches == null) leftPunches = gameObject.AddComponent<PhonePunchEventSource>();
+            if (rightPunches == null) rightPunches = gameObject.AddComponent<PhonePunchEventSource>();
+            leftPunches.Attach(leftPhone);
+            rightPunches.Attach(rightPhone);
+        }
+
+        private void OnDetectedPunch(PunchEvent punch)
+        {
+            int i = punch.hand == PunchHand.Left ? 0 : 1;
+            hands[i].lastPunch = $"{punch.type} {punch.intensity:0.0}";
+            var controller = hands[i].controller;
+            if (!discretePunches || !driving || controller == null || !Fused(i)) return;
+            controller.Request(punch);
+            hands[i].scripted = controller.IsPunching;
         }
 
         /// <summary>A phone we haven't seen goes to the first free hand (<see cref="firstPhoneHand"/> first).</summary>
@@ -227,6 +261,15 @@ namespace Pieced.Tracking
             {
                 ref var hand = ref hands[i];
                 if (hand.target == null) continue;
+                if (hand.scripted)
+                {
+                    if (hand.controller != null && hand.controller.IsPunching) continue; // the punch moves the target
+                    hand.scripted = false;
+                    hand.handBackStart = Time.time;
+                    hand.handBackFrom = hand.target.localPosition;
+                    hand.handBackRotation = hand.target.localRotation;
+                    hand.from = hand.to = hand.target.localPosition;
+                }
                 if (Fused(i))
                 {
                     // phone + camera: updated at the phone's 100 Hz, no gliding needed
@@ -235,6 +278,13 @@ namespace Pieced.Tracking
                 }
                 else hand.target.localPosition = Vector3.Lerp(hand.from, hand.to, t);
                 hand.target.localRotation = hand.guard.localRotation;
+                float back = handBackTime > 0f ? (Time.time - hand.handBackStart) / handBackTime : 1f;
+                if (back < 1f)
+                {
+                    float eased = back * back * (3f - 2f * back);
+                    hand.target.localPosition = Vector3.Lerp(hand.handBackFrom, hand.target.localPosition, eased);
+                    hand.target.localRotation = Quaternion.Slerp(hand.handBackRotation, hand.target.localRotation, eased);
+                }
             }
         }
 
@@ -245,10 +295,13 @@ namespace Pieced.Tracking
             for (int i = 0; i < hands.Length; i++)
             {
                 ref var hand = ref hands[i];
+                hand.scripted = false;
+                if (hand.controller != null)
+                {
+                    hand.controller.ListenToSources = !value; // keyboard/demo punches would fight over the target
+                    hand.controller.ResetPunch();             // back to guard
+                }
                 if (hand.target != null) hand.from = hand.to = hand.target.localPosition;
-                if (hand.controller == null) continue;
-                hand.controller.enabled = !value;          // scripted punches would fight over the target
-                if (!value) hand.controller.ResetPunch();  // back to guard when the CV client stops
             }
         }
 
@@ -261,6 +314,9 @@ namespace Pieced.Tracking
                   "C = recalibrate guard. F1 = show tracked fists"
                 : "Hands: scripted (keyboard). Start tools/cv/live_pose.py to track your arms.";
             double countdown = calibrateAt - Time.realtimeSinceStartupAsDouble;
+            if (driving)
+                text += $"\nPunches: {(discretePunches ? "DISCRETE (phone fists throw scripted punches)" : "TRACKED (real reach)")}. M = toggle" +
+                        $"   last: L {hands[0].lastPunch ?? "-"}, R {hands[1].lastPunch ?? "-"}";
             if (countdown < double.PositiveInfinity) text += $"\nGET INTO GUARD: calibrating in {Math.Ceiling(countdown):0}...";
             bool anyPhone = leftPhone.PhoneId >= 0 || rightPhone.PhoneId >= 0;
             if (driving || anyPhone)

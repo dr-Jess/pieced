@@ -180,7 +180,9 @@ def plot(D, prm, live, final, path):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    free = [s for s in D["steps"] if s["step"] == "free"][0]
+    free = next((s for s in D["steps"] if s["step"] == "free"), None)
+    if free is None:  # e.g. --protocol punch_types: plot the whole session instead
+        free = {"start": D["steps"][0]["start"], "end": D["steps"][-1]["end"]}
     lo, hi = free["start"], min(free["start"] + 8, free["end"])
     t, tc = D["phone_t"], D["capture"]
     m, mc = (t >= lo) & (t <= hi), (tc >= lo) & (tc <= hi)

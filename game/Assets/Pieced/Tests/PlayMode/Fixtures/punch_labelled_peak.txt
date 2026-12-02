@@ -1,0 +1,35 @@
+# punch parity fixture: fusion_labelled.txt (fusion parity fixture: session-20261201-212839, 44-66 s; written by tools/cv/export_fusion_fixture.py); written by tools/cv/export_punch_fixture.py
+hand	right
+param	onsetSpeed	0.3
+param	onsetAccel	10.0
+param	fireSpeed	1.0
+param	retreatRatio	1.0
+param	startSpeed	0.1
+param	uppercutRatio	1.0
+param	hookRatio	0.8
+param	hookYawRate	6.0
+param	hookMinAcross	0.3
+param	referenceAccel	20.0
+param	minIntensity	0.5
+param	maxIntensity	1.5
+param	rearmSpeed	0.3
+param	minInterval	0.3
+param	decide	peak
+param	dominance	1.5
+param	commitSpeed	1.5
+param	maxWait	0.15
+param	windupWindow	0.25
+param	windupDrop	2.0
+param	windupOut	1.8
+E	196055.6324	straight	0.5633910988817918
+E	196056.251443	straight	1.035093032341057
+E	196057.719177	hook	0.9942481570133503
+E	196059.935755	uppercut	1.5
+E	196061.842809	straight	0.5399652771630687
+E	196063.939572	hook	1.2232105794223336
+E	196066.106228	uppercut	1.5
+E	196068.123115	hook	1.1867318696192113
+E	196070.519417	uppercut	1.5
+E	196072.905735	hook	1.5
+E	196074.89267	hook	1.5
+E	196076.779757	straight	0.6032616230773522

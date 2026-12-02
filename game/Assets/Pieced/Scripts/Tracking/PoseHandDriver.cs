@@ -85,7 +85,7 @@ namespace Pieced.Tracking
         private double calibrateAt = double.PositiveInfinity; // countdown after C
         private float glideStart;
         private long poses;
-        private InputAction calibrateAction, depthUpAction, depthDownAction, phoneHandAction, punchModeAction;
+        private InputAction calibrateAction, depthUpAction, depthDownAction, phoneHandAction, punchModeAction, punchRuleAction;
         private GUIStyle style;
 
         public bool IsDriving => driving;
@@ -108,6 +108,12 @@ namespace Pieced.Tracking
             phoneHandAction.performed += _ => SwapPhones();
             punchModeAction = new InputAction("Toggle Discrete Punches", InputActionType.Button, "<Keyboard>/m");
             punchModeAction.performed += _ => discretePunches = !discretePunches;
+            punchRuleAction = new InputAction("Cycle Punch Type Rule", InputActionType.Button, "<Keyboard>/n");
+            punchRuleAction.performed += _ =>
+            {
+                var next = (PunchDecision)(((int)rightPunches.Detection.decide + 1) % Enum.GetValues(typeof(PunchDecision)).Length);
+                leftPunches.Detection.decide = rightPunches.Detection.decide = next;
+            };
             SetUpPhones();
             depthUpAction = new InputAction("Depth Gain Up", InputActionType.Button, "<Keyboard>/rightBracket");
             depthUpAction.performed += _ => gain.z = Mathf.Min(gain.z + 0.25f, 6f);
@@ -117,7 +123,7 @@ namespace Pieced.Tracking
 
         private void OnEnable()
         {
-            calibrateAction.Enable(); depthUpAction.Enable(); depthDownAction.Enable(); phoneHandAction.Enable(); punchModeAction.Enable();
+            calibrateAction.Enable(); depthUpAction.Enable(); depthDownAction.Enable(); phoneHandAction.Enable(); punchModeAction.Enable(); punchRuleAction.Enable();
             leftPunches.PunchPerformed += OnDetectedPunch; rightPunches.PunchPerformed += OnDetectedPunch;
             if (server != null)
             {
@@ -129,7 +135,7 @@ namespace Pieced.Tracking
 
         private void OnDisable()
         {
-            calibrateAction.Disable(); depthUpAction.Disable(); depthDownAction.Disable(); phoneHandAction.Disable(); punchModeAction.Disable();
+            calibrateAction.Disable(); depthUpAction.Disable(); depthDownAction.Disable(); phoneHandAction.Disable(); punchModeAction.Disable(); punchRuleAction.Disable();
             leftPunches.PunchPerformed -= OnDetectedPunch; rightPunches.PunchPerformed -= OnDetectedPunch;
             if (server != null)
             {
@@ -142,7 +148,7 @@ namespace Pieced.Tracking
 
         private void OnDestroy()
         {
-            calibrateAction?.Dispose(); depthUpAction?.Dispose(); depthDownAction?.Dispose(); phoneHandAction?.Dispose(); punchModeAction?.Dispose();
+            calibrateAction?.Dispose(); depthUpAction?.Dispose(); depthDownAction?.Dispose(); phoneHandAction?.Dispose(); punchModeAction?.Dispose(); punchRuleAction?.Dispose();
         }
 
         private void SetUpPhones()
@@ -315,7 +321,8 @@ namespace Pieced.Tracking
                 : "Hands: scripted (keyboard). Start tools/cv/live_pose.py to track your arms.";
             double countdown = calibrateAt - Time.realtimeSinceStartupAsDouble;
             if (driving)
-                text += $"\nPunches: {(discretePunches ? "DISCRETE (phone fists throw scripted punches)" : "TRACKED (real reach)")}. M = toggle" +
+                text += $"\nPunches: {(discretePunches ? "DISCRETE (phone fists throw scripted punches)" : "TRACKED (real reach)")}. M = toggle. " +
+                        $"Type rule: {rightPunches.Detection.decide} (N = cycle)" +
                         $"   last: L {hands[0].lastPunch ?? "-"}, R {hands[1].lastPunch ?? "-"}";
             if (countdown < double.PositiveInfinity) text += $"\nGET INTO GUARD: calibrating in {Math.Ceiling(countdown):0}...";
             bool anyPhone = leftPhone.PhoneId >= 0 || rightPhone.PhoneId >= 0;

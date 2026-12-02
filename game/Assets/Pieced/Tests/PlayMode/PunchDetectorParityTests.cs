@@ -32,10 +32,27 @@ namespace Pieced.Tests
             }
         }
 
+        /// <summary>The labelled recording (straights, hooks and uppercuts on cue), peak rule: same punches, same types.</summary>
+        [Test]
+        public void PeakRule_MatchesPython_OnLabelledPunches()
+        {
+            var r = Run(Fixture("fusion_labelled.txt"), Fixture("punch_labelled_peak.txt"));
+            Assert.That(r.expected.Count, Is.GreaterThan(5), "the slice should contain punches");
+            Assert.That(r.expected.Exists(e => e.type == PunchType.Hook) && r.expected.Exists(e => e.type == PunchType.Uppercut),
+                "the slice should contain hooks and uppercuts");
+            Assert.That(r.actual.Count, Is.EqualTo(r.expected.Count), $"fired {Describe(r.actual)}, Python fired {Describe(r.expected)}");
+            for (int i = 0; i < r.expected.Count; i++)
+            {
+                Assert.That(r.actual[i].time, Is.EqualTo(r.expected[i].time).Within(1e-4), $"punch {i} time");
+                Assert.That(r.actual[i].type, Is.EqualTo(r.expected[i].type), $"punch {i} type");
+                Assert.That(r.actual[i].intensity, Is.EqualTo(r.expected[i].intensity).Within(1e-3), $"punch {i} intensity");
+            }
+        }
+
         [Test]
         public void RetractionAfterAStraight_DoesNotFire()
         {
-            var detector = new PunchDetector(new PunchDetectorParams(), PunchHand.Right);
+            var detector = new PunchDetector(new PunchDetectorParams { decide = PunchDecision.Onset }, PunchHand.Right);
             int fired = 0;
             var w = new double[3];
             // 0.1 s pushing toward the camera at 30 m/s², then 0.2 s pulling back at the same rate
@@ -66,7 +83,7 @@ namespace Pieced.Tests
         private static Outcome Run(string fusionPath, string punchPath)
         {
             var outcome = new Outcome();
-            var prm = new PunchDetectorParams();
+            var prm = new PunchDetectorParams { decide = PunchDecision.Onset }; // older fixtures have no decide line: onset
             var hand = PunchHand.Right;
             foreach (var line in File.ReadLines(punchPath))
             {
@@ -77,7 +94,8 @@ namespace Pieced.Tests
                     case "hand": hand = f[1] == "left" ? PunchHand.Left : PunchHand.Right; break;
                     case "param":
                         var field = typeof(PunchDetectorParams).GetField(f[1]) ?? throw new InvalidDataException($"unknown param {f[1]}");
-                        field.SetValue(prm, D(f[2]));
+                        if (field.FieldType.IsEnum) field.SetValue(prm, Enum.Parse(field.FieldType, f[2], ignoreCase: true));
+                        else field.SetValue(prm, D(f[2]));
                         break;
                     case "E": outcome.expected.Add((D(f[1]), Parse(f[2]), (float)D(f[3]))); break;
                 }

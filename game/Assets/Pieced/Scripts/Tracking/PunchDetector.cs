@@ -1,9 +1,25 @@
 using System;
+using System.Collections.Generic;
 using Pieced.Input;
 using UnityEngine;
 
 namespace Pieced.Tracking
 {
+    /// <summary>When the detector names the punch (punch_detect.py's "decide").</summary>
+    public enum PunchDecision
+    {
+        /// <summary>At onset, from the attack direction then (the original rules). Fast, but a wound-up punch still
+        /// heads elsewhere at onset: on the labelled recording it called every hook a straight and uppercuts hooks.</summary>
+        Onset,
+        /// <summary>At the attack speed's peak (~100 ms after onset), by the leading direction there: forward =
+        /// straight, across = hook, up = uppercut. What each punch IS, whatever the technique. 24/24 on the labelled
+        /// recording (fused).</summary>
+        Peak,
+        /// <summary>EXPERIMENTAL, likely overfit: at onset, from the wind-up just before (a dip = uppercut, a swing
+        /// out = hook); else waits for a dominant direction. Fits one beginner's wound-up punches.</summary>
+        Windup,
+    }
+
     /// <summary>
     /// Settings for <see cref="PunchDetector"/>. Defaults match tools/cv/punch_detect.py (PunchParams), where they
     /// were picked on the recorded sessions (tools/cv/benchmark_punches.py). Velocities are the fused fist's, m/s.
@@ -37,6 +53,23 @@ namespace Pieced.Tracking
         public double rearmSpeed = 0.3;
         [Tooltip("...and at least this long after the last punch, s (a punch rebounds off full extension ~0.2 s in).")]
         public double minInterval = 0.3;
+        [Header("Naming the punch")]
+        [Tooltip("When the punch type is decided. Peak is the most reliable; Onset is fastest. N cycles in play.")]
+        public PunchDecision decide = PunchDecision.Peak;
+        [Tooltip("Peak: give up waiting for the peak after this long, s.")]
+        public double peakTimeout = 0.3;
+        [Tooltip("Windup fallback: the leading attack component must be this x the next...")]
+        public double dominance = 1.5;
+        [Tooltip("...at attack speed of at least this, m/s...")]
+        public double commitSpeed = 1.5;
+        [Tooltip("...or name it by the largest component after this long, s.")]
+        public double maxWait = 0.15;
+        [Tooltip("Windup: seconds before onset searched for a wind-up.")]
+        public double windupWindow = 0.25;
+        [Tooltip("Windup: downward speed, m/s, that marks an uppercut's dip.")]
+        public double windupDrop = 2.0;
+        [Tooltip("Windup: outward speed, m/s, that marks a hook's swing out.")]
+        public double windupOut = 1.8;
 
         public PunchDetectorParams Clone() => (PunchDetectorParams)MemberwiseClone();
     }
@@ -44,10 +77,11 @@ namespace Pieced.Tracking
     /// <summary>A punch the detector fired, with the numbers it decided on (for debugging and tuning).</summary>
     public readonly struct DetectedPunch
     {
+        /// <summary>When the punch was named (= onset for <see cref="PunchDecision.Onset"/>), and when the motion started.</summary>
         public readonly double time, startTime;
         public readonly PunchType type;
         public readonly float intensity;
-        /// <summary>Attack velocity at onset, m/s: forward (toward the camera), up, across the body.</summary>
+        /// <summary>Attack velocity it was named by, m/s: forward (toward the camera), up, across the body.</summary>
         public readonly double forward, up, across;
         /// <summary>Peak yaw rate since the punch started, rad/s.</summary>
         public readonly double yaw;
@@ -84,6 +118,15 @@ namespace Pieced.Tracking
         private double lastFire = double.NegativeInfinity;
         private double startTime = double.NaN;
         private double peakYaw;
+        // a punch whose onset fired but whose type isn't decided yet (Peak / Windup)
+        private bool pending;
+        private double pendingStart, pendingOnset, pendingBest;
+        private float pendingIntensity;
+        private readonly double[] pendingV = new double[3];
+        private readonly Queue<(double t, double up, double outward)> recent = new Queue<(double, double, double)>();
+
+        /// <summary>A punch has started but its type isn't decided yet.</summary>
+        public bool Deciding => pending;
 
         public PunchDetector(PunchDetectorParams prm, PunchHand hand) { Params = prm; Hand = hand; }
 
@@ -93,6 +136,8 @@ namespace Pieced.Tracking
             lastFire = double.NegativeInfinity;
             startTime = double.NaN;
             peakYaw = 0;
+            pending = false;
+            recent.Clear();
         }
 
         /// <summary>One phone sample: time (s), fused velocity (m/s), acceleration (m/s²), rotation rate (rad/s),
@@ -108,6 +153,9 @@ namespace Pieced.Tracking
             double speed = Math.Sqrt(f * f + u * u + s * s);
             if (speed < p.startSpeed || double.IsNaN(startTime)) { startTime = t; peakYaw = 0; }
             peakYaw = Math.Max(peakYaw, Math.Abs(w[1]));
+            recent.Enqueue((t, v[1], Hand == PunchHand.Left ? -v[0] : v[0]));
+            while (recent.Count > 0 && t - recent.Peek().t > p.windupWindow) recent.Dequeue();
+            if (pending) return Commit(t, v, out punch);
             if (!Armed)
             {
                 if (speed < p.rearmSpeed && t - lastFire >= p.minInterval) Armed = true;
@@ -120,14 +168,69 @@ namespace Pieced.Tracking
             if (retreat > p.retreatRatio * speed) return false;
             Armed = false;
             lastFire = t;
+            double intensity = Math.Min(Math.Max(along / p.referenceAccel, p.minIntensity), p.maxIntensity);
+            if (p.decide == PunchDecision.Windup)
+            {
+                double drop = double.NegativeInfinity, swing = double.NegativeInfinity;
+                foreach (var r in recent) { drop = Math.Max(drop, -r.up); swing = Math.Max(swing, r.outward); }
+                if (drop >= p.windupDrop || swing >= p.windupOut)
+                {
+                    punch = new DetectedPunch(t, startTime, drop >= p.windupDrop ? PunchType.Uppercut : PunchType.Hook,
+                        (float)intensity, f, u, s, peakYaw);
+                    return true;
+                }
+            }
+            if (p.decide != PunchDecision.Onset)
+            {
+                pending = true;
+                pendingStart = startTime; pendingOnset = t; pendingBest = 0; pendingIntensity = (float)intensity;
+                return Commit(t, v, out punch);
+            }
             double horizontal = Math.Sqrt(f * f + s * s);
             PunchType type;
             if (u >= p.uppercutRatio * horizontal) type = PunchType.Uppercut;
             else if (s >= p.hookRatio * f || (peakYaw >= p.hookYawRate && s >= p.hookMinAcross * f)) type = PunchType.Hook;
             else type = PunchType.Straight;
-            double intensity = Math.Min(Math.Max(along / p.referenceAccel, p.minIntensity), p.maxIntensity);
             punch = new DetectedPunch(t, startTime, type, (float)intensity, f, u, s, peakYaw);
             return true;
+        }
+
+        /// <summary>Peak / Windup: name the pending punch once it's clear (punch_detect.py's commit).</summary>
+        private bool Commit(double t, double[] v, out DetectedPunch punch)
+        {
+            punch = default;
+            var p = Params;
+            double f, u, s, speed;
+            Split(v, out f, out u, out s);
+            speed = Math.Sqrt(f * f + u * u + s * s);
+            if (p.decide == PunchDecision.Peak)
+            {
+                // the first sample slower than the best so far is just past the peak
+                if (speed >= pendingBest && t - pendingOnset < p.peakTimeout)
+                {
+                    pendingBest = speed;
+                    Array.Copy(v, pendingV, 3);
+                    return false;
+                }
+                Split(pendingV, out f, out u, out s);
+                speed = Math.Sqrt(f * f + u * u + s * s);
+            }
+            // largest component; ties as Python's reverse sort by name: uppercut, straight, hook
+            PunchType type = PunchType.Uppercut; double top = u, second = Math.Max(f, s);
+            if (f > top) { type = PunchType.Straight; top = f; second = Math.Max(u, s); }
+            if (s > top) { type = PunchType.Hook; top = s; second = Math.Max(u, f); }
+            bool clear = speed >= p.commitSpeed && top >= p.dominance * second;
+            if (p.decide != PunchDecision.Peak && !clear && t - pendingOnset < p.maxWait) return false;
+            pending = false;
+            lastFire = t;
+            punch = new DetectedPunch(t, pendingStart, type, pendingIntensity, f, u, s, peakYaw);
+            return true;
+        }
+
+        private void Split(double[] v, out double f, out double u, out double s)
+        {
+            double across = Hand == PunchHand.Left ? v[0] : -v[0];
+            f = Math.Max(v[2], 0); u = Math.Max(v[1], 0); s = Math.Max(across, 0);
         }
     }
 }

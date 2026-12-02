@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export punch_detect.py's events on the fusion parity fixture, as a test fixture for the C# port.
 
-    .venv/bin/python export_punch_fixture.py [--fusion PATH] [--hand left|right] [--out PATH]
+    .venv/bin/python export_punch_fixture.py [--fusion PATH] [--hand left|right] [--decide onset|peak|...] [--out PATH]
 
 Reads the fusion fixture (export_fusion_fixture.py: raw phone samples, heading, and fusion.py's live
 output), runs the punch detector on that live velocity with the phone's acceleration and rotation rate
@@ -41,6 +41,7 @@ def main():
     ap.add_argument("--fusion", type=Path, default=FIXTURES / "fusion_parity.txt")
     ap.add_argument("--hand", choices=["left", "right"], help="phone hand (default: from the recording's session.json)")
     ap.add_argument("--out", type=Path, default=FIXTURES / "punch_parity.txt")
+    ap.add_argument("--decide", default=None, help="PunchParams.decide (default: punch_detect.py's default)")
     args = ap.parse_args()
 
     header, side, inverse, rows = "", (1.0, 0.0), False, []
@@ -68,12 +69,13 @@ def main():
     M = C @ quat_to_matrix(q)
     a_cam = np.einsum("nij,nj->ni", M, -r[:, 1:4] * G)
     w_cam = np.einsum("nij,nj->ni", M, r[:, 4:7])
-    prm = PunchParams()
+    prm = PunchParams() if args.decide is None else PunchParams(decide=args.decide)
     events = detect(r[:, 0], r[:, 14:17], a_cam, w_cam, hand, prm)
 
     out = [f"# punch parity fixture: {args.fusion.name} ({header[2:].strip()}); written by tools/cv/export_punch_fixture.py",
            f"hand\t{hand}"]
-    out += [f"param\t{camel(f.name)}\t{float(getattr(prm, f.name))!r}" for f in fields(PunchParams)]
+    out += [f"param\t{camel(f.name)}\t" + (getattr(prm, f.name) if isinstance(getattr(prm, f.name), str)
+                                            else repr(float(getattr(prm, f.name)))) for f in fields(PunchParams)]
     out += [f"E\t{float(e['t'])!r}\t{e['type']}\t{float(e['intensity'])!r}" for e in events]
     args.out.write_text("\n".join(out) + "\n")
     print(f"Wrote {args.out}: {len(events)} punches ({', '.join(e['type'] for e in events)})")

@@ -14,6 +14,13 @@ param	minIntensity	0.5
 param	maxIntensity	1.5
 param	rearmSpeed	0.3
 param	minInterval	0.3
+param	decide	onset
+param	dominance	1.5
+param	commitSpeed	1.5
+param	maxWait	0.15
+param	windupWindow	0.25
+param	windupDrop	2.0
+param	windupOut	1.8
 E	153153.223199	straight	0.67200148204372
 E	153155.073499	straight	1.5
 E	153155.773613	straight	1.5

@@ -101,7 +101,9 @@ To measure and tune them, record labelled punches and score them:
     .venv/bin/python record_session.py --camera 0 --protocol punch_types --punches 8 [--hand left]
     .venv/bin/python benchmark_punches.py recordings/session-<timestamp> [--set hook_ratio=0.6 ...]
 
-Throw ONE punch of the prompted type with the phone fist on each beep. The report has a confusion
+`--source phone` runs the same rules on the phone alone (`phone_only.py`: no camera, no fusion
+filter; forward comes from the session's `sync_start` jabs, standing in for a "throw 3 straights"
+calibration), so one recording compares both. Throw ONE punch of the prompted type with the phone fist on each beep. The report has a confusion
 matrix (prompted vs detected type), misses, double fires and latency. After changing a threshold,
 change it in `PunchDetector.cs` too and re-export the parity fixture (`export_punch_fixture.py`).
 

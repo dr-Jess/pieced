@@ -4,29 +4,42 @@ using UnityEngine;
 namespace Pieced.Networking
 {
     /// <summary>
-    /// Wire format: newline-delimited JSON over TCP, one object per line, every object has a "type".
-    /// See tools/stream/README.md for the full protocol.
+    /// One IMU sample as it appears on the wire: an element of a v2 motion message's "samples",
+    /// or the top level of a legacy v1 motion message. See tools/stream/README.md.
     /// </summary>
     [Serializable]
-    internal sealed class WireMessage
+    public class MotionWire
     {
-        public string type;
-
-        // hello
-        public string role;
-        public string name;
-        public int protocol;
-
-        // motion
         public long seq;
         public double t;
         public float ax, ay, az;     // user acceleration (gravity removed), g
         public float gx, gy, gz;     // rotation rate, rad/s
         public float qx, qy, qz, qw; // attitude quaternion
         public float grx, gry, grz;  // gravity, g, device frame (optional; zero if the sender omits it)
+    }
 
-        // pose (CV client): arm landmarks in order left shoulder, right shoulder, left elbow, right elbow,
-        // left wrist, right wrist (MediaPipe pose landmarks 11-16)
+    /// <summary>
+    /// Any message on the wire, parsed with JsonUtility (fields a message doesn't carry stay at their defaults).
+    /// Every message has a "type"; v2 messages also carry "v" and "sid". See tools/stream/README.md.
+    /// Inherits MotionWire so a legacy v1 motion message is its own single sample.
+    /// </summary>
+    [Serializable]
+    public sealed class WireMessage : MotionWire
+    {
+        public string type;
+        public int v;      // protocol version; 0 when absent = legacy v1
+        public long sid;   // sender's session id (v2)
+
+        // hello
+        public string role;
+        public string name;
+        public int protocol; // v1 hello only
+
+        // motion (v2): newest first
+        public MotionWire[] samples;
+
+        // pose (CV client), plus seq and t: arm landmarks in order left shoulder, right shoulder, left elbow,
+        // right elbow, left wrist, right wrist (MediaPipe pose landmarks 11-16)
         public string model;
         public float[] world;  // 18 floats: x, y, z per landmark; MediaPipe world metres (hips origin, x = your left, y down, z toward camera = negative)
         public float[] image;  // 12 floats: normalized image x, y per landmark
@@ -88,11 +101,26 @@ namespace Pieced.Networking
     {
         public int Id { get; internal set; }
         public string Endpoint { get; internal set; }
+        /// <summary>"udp" or "tcp".</summary>
+        public string Transport { get; internal set; }
+        /// <summary>The sender's session id; 0 for a legacy v1 sender.</summary>
+        public long SessionId { get; internal set; }
+        /// <summary>Protocol version of the sender's last message (1 = legacy, no acks or heartbeat).</summary>
+        public int Protocol { get; internal set; }
         public string Role { get; internal set; } = "unknown";
         public string Name { get; internal set; } = "";
-        public long SamplesReceived { get; internal set; }
-        public long SamplesDropped { get; internal set; }
         public float SampleRate { get; internal set; }
-        public long LastSequence { get; internal set; } = -1;
+        /// <summary>Time.realtimeSinceStartupAsDouble of the last packet.</summary>
+        public double LastHeard { get; internal set; }
+        public long SamplesReceived => Session.Received;
+        public long SamplesDropped => Session.Dropped;
+        public long SamplesRecovered => Session.Recovered;
+        public long LastSequence => Session.LastSequence;
+
+        internal readonly StreamSession Session = new StreamSession();
+        internal IStreamTransport Source;
+        internal string Key;
+        internal float RateWindowStart;
+        internal int RateWindowCount;
     }
 }

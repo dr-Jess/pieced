@@ -8,9 +8,8 @@
 import CoreMotion
 import Combine
 
-/// One IMU reading, encoded as a "motion" message on the wire (tools/stream/README.md).
+/// One IMU reading, encoded as one element of a MotionBatch's "samples" (tools/stream/README.md).
 nonisolated struct MotionSample: Encodable, Identifiable, Sendable {
-    var type = "motion"
     let seq: Int
     let t: TimeInterval            // seconds since device boot
     let ax, ay, az: Double         // user acceleration (gravity removed), g
@@ -22,7 +21,19 @@ nonisolated struct MotionSample: Encodable, Identifiable, Sendable {
     var accelerationMagnitude: Double { (ax * ax + ay * ay + az * az).squareRoot() }
 
     private enum CodingKeys: String, CodingKey {
-        case type, seq, t, ax, ay, az, gx, gy, gz, qx, qy, qz, qw, grx, gry, grz
+        case seq, t, ax, ay, az, gx, gy, gz, qx, qy, qz, qw, grx, gry, grz
+    }
+
+    /// Sensor values go out as Float: the game reads floats anyway, and Double's 17 digits would push a
+    /// 3-sample batch past the 1200-byte datagram limit. The timestamp keeps microseconds.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(seq, forKey: .seq)
+        try c.encode((t * 1e6).rounded() / 1e6, forKey: .t)
+        let floats: [(CodingKeys, Double)] = [(.ax, ax), (.ay, ay), (.az, az), (.gx, gx), (.gy, gy), (.gz, gz),
+                                              (.qx, qx), (.qy, qy), (.qz, qz), (.qw, qw),
+                                              (.grx, grx), (.gry, gry), (.grz, grz)]
+        for (key, value) in floats { try c.encode(Float(value), forKey: key) }
     }
 }
 
